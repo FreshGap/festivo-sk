@@ -1,0 +1,80 @@
+@import "tailwindcss";
+
+:root {
+  --bg-primary: #F8FAFC;
+  --bg-card: #FFFFFF;
+  --text-primary: #0F172A;
+  --text-secondary: #475569;
+  --accent-navy: #1E3A8A;
+  --accent-teal: #0D9488;
+  --accent-gold: #F59E0B;
+  --border-subtle: #E2E8F0;
+}
+
+html {
+  scroll-behavior: smooth;
+  font-size: 16px;
+}
+
+html.font-large {
+  font-size: 18px;
+}
+
+html.font-xlarge {
+  font-size: 20px;
+}
+
+/* eGov WCAG 2.1 High Contrast Mode pre samosprávy */
+html.high-contrast body {
+  background-color: #000000 !important;
+  color: #FFFF00 !important;
+}
+
+html.high-contrast section,
+html.high-contrast header,
+html.high-contrast footer,
+html.high-contrast div.hc-card {
+  background-color: #000000 !important;
+  color: #FFFF00 !important;
+  border-color: #FFFF00 !important;
+}
+
+html.high-contrast a,
+html.high-contrast button {
+  border: 2px solid #FFFF00 !important;
+}
+
+body {
+  background-color: var(--bg-primary);
+  color: var(--text-primary);
+  font-family: 'Plus Jakarta Sans', 'Inter', system-ui, -apple-system, sans-serif;
+  -webkit-font-smoothing: antialiased;
+  margin: 0;
+  padding: 0;
+}
+
+/* Print Styles pre čistú tlač Smerníc, VZN a Diagnostických Reportov zo Štúdia */
+@page {
+  size: A4 portrait;
+  margin: 18mm;
+}
+
+@media print {
+  .no-print {
+    display: none !important;
+  }
+  .print-only {
+    display: block !important;
+  }
+  .page-break-before {
+    page-break-before: always;
+    break-before: page;
+  }
+  body,
+  main,
+  div {
+    background-color: #FFFFFF !important;
+    color: #000000 !important;
+    box-shadow: none !important;
+  }
+}

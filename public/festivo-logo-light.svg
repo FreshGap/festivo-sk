@@ -1,0 +1,47 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 450 96" width="100%" height="100%">
+  <defs>
+    <!-- Civic Royal Blue to AI Emerald Teal Gradient -->
+    <linearGradient id="festivoShieldLight" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#1E3A8A" />
+      <stop offset="55%" stop-color="#0284C7" />
+      <stop offset="100%" stop-color="#0D9488" />
+    </linearGradient>
+    <!-- Warm Festivo Event & AI Gold Gradient -->
+    <linearGradient id="festivoGoldLight" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#F59E0B" />
+      <stop offset="100%" stop-color="#EA580C" />
+    </linearGradient>
+  </defs>
+
+  <!-- ICON: CIVIC HERALDIC SHIELD + STRUCTURED "F" + AI/EVENT SPARK -->
+  <g transform="translate(8, 4)">
+    <!-- Outer Modern Municipal Shield Contour -->
+    <path d="M 42,6 L 74,16 C 76,16.8 78,19 78,22 L 78,46 C 78,66 58,80 42,86 C 26,80 6,66 6,46 L 6,22 C 6,19 8,16.8 10,16 L 42,6 Z"
+          fill="#F8FAFC" stroke="url(#festivoShieldLight)" stroke-width="5.5" stroke-linejoin="round"/>
+
+    <!-- Structural "F" Bars (Process, Accounting & Digital Order) -->
+    <!-- Vertical Stem -->
+    <rect x="23" y="25" width="8.5" height="40" rx="4.25" fill="#0F172A"/>
+    <!-- Top Horizontal Bar -->
+    <rect x="23" y="25" width="32" height="8.5" rx="4.25" fill="url(#festivoShieldLight)"/>
+    <!-- Middle Ascending Bar -->
+    <rect x="23" y="42" width="23" height="8" rx="4" fill="#0D9488"/>
+
+    <!-- Festivo AI & Event Spark (Top Right Apex) -->
+    <path d="M 65,12 L 67.5,19.5 L 75,22 L 67.5,24.5 L 65,32 L 62.5,24.5 L 55,22 L 62.5,19.5 Z"
+          fill="url(#festivoGoldLight)"/>
+  </g>
+
+  <!-- LOGOTYPE: Fest (Deep Civic Navy) + ivo (AI Teal) + .sk -->
+  <text x="104" y="54" font-family="'Plus Jakarta Sans', 'Inter', system-ui, -apple-system, sans-serif" font-weight="800" font-size="42" fill="#0F172A" letter-spacing="-1">
+    Fest<tspan fill="#0D9488">ivo</tspan><tspan font-size="22" font-weight="700" fill="#64748B" letter-spacing="0">.sk</tspan>
+  </text>
+
+  <!-- GOLD SPARK DOT -->
+  <circle cx="251" cy="24" r="4.5" fill="#F59E0B"/>
+
+  <!-- SUBTITLE / PILLARS DESCRIPTOR -->
+  <text x="106" y="75" font-family="'Inter', system-ui, -apple-system, sans-serif" font-weight="700" font-size="10.2" fill="#475569" letter-spacing="1.6">
+    SAMOSPRÁVA • PROCESY • WEBY
+  </text>
+</svg>

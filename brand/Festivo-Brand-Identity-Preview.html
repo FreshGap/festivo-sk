@@ -1,0 +1,131 @@
+<!DOCTYPE html>
+<html lang="sk">
+<head>
+  <meta charset="UTF-8">
+  <title>FESTIVO.SK – Brand Identity & Logo Manual</title>
+  <style>
+    body {
+      background-color: #060B16;
+      color: #FFFFFF;
+      font-family: 'Plus Jakarta Sans', 'Inter', system-ui, -apple-system, sans-serif;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      min-height: 100vh;
+      margin: 0;
+      padding: 32px 16px;
+    }
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(460px, 1fr));
+      gap: 24px;
+      max-width: 1040px;
+      width: 100%;
+    }
+    .brand-card {
+      background-color: #0F172A;
+      border: 1px solid rgba(45, 212, 191, 0.25);
+      border-radius: 24px;
+      padding: 36px;
+      box-shadow: 0 25px 50px rgba(0,0,0,0.5);
+    }
+    .brand-card.light {
+      background-color: #F8FAFC;
+      color: #0F172A;
+      border: 1px solid #CBD5E1;
+    }
+    .badge {
+      display: inline-block;
+      background: rgba(20, 184, 166, 0.15);
+      color: #2DD4BF;
+      padding: 6px 14px;
+      border-radius: 20px;
+      font-size: 11px;
+      font-weight: 700;
+      letter-spacing: 1px;
+      text-transform: uppercase;
+      margin-bottom: 20px;
+    }
+    .light .badge {
+      background: rgba(13, 148, 136, 0.12);
+      color: #0F766E;
+    }
+    .divider {
+      height: 1px;
+      background: rgba(255,255,255,0.08);
+      margin: 24px 0;
+    }
+    .light .divider {
+      background: #E2E8F0;
+    }
+    .palette {
+      display: flex;
+      gap: 12px;
+      margin-top: 15px;
+    }
+    .color-swatch {
+      flex: 1;
+      height: 70px;
+      border-radius: 12px;
+      display: flex;
+      flex-direction: column;
+      justify-content: flex-end;
+      padding: 10px;
+      font-size: 11px;
+      font-weight: 700;
+    }
+    .symbol-explain {
+      font-size: 13px;
+      line-height: 1.6;
+      color: #94A3B8;
+    }
+    .light .symbol-explain {
+      color: #475569;
+    }
+  </style>
+</head>
+<body>
+  <div class="grid">
+    <!-- DARK MODE CARD -->
+    <div class="brand-card">
+      <span class="badge">Festivo.sk • Dark Mode Identity</span>
+      <img src="../public/festivo-logo-dark.svg" alt="Festivo Dark Logo" style="width:100%; max-height:95px;" />
+      <div class="divider"></div>
+      <div class="symbol-explain">
+        <strong>Symbolika loga pre starostov a firmy:</strong><br/>
+        • <strong>Obecný štít / Erb:</strong> Dôvera, legislatíva, VZN, ochrana majetku a verejných financií.<br/>
+        • <strong>Štruktúrované „F“:</strong> Poriadok v účtovníctve, smerniciach, procesoch a moderných weboch.<br/>
+        • <strong>Zlatá iskra (vpravo hore):</strong> AI inteligencia, inovácia a nezabudnuteľné podujatia na kľúč.
+      </div>
+      <div class="divider"></div>
+      <div style="font-size: 12px; color: #94A3B8; font-weight: 700;">FAREBNÁ PALETA ZNAČKY:</div>
+      <div class="palette">
+        <div class="color-swatch" style="background-color: #0F172A; border:1px solid #334155; color: #FFF;">#0F172A<span>Civic Navy</span></div>
+        <div class="color-swatch" style="background-color: #1E3A8A; color: #FFF;">#1E3A8A<span>Royal Trust</span></div>
+        <div class="color-swatch" style="background-color: #0D9488; color: #FFF;">#0D9488<span>AI Teal</span></div>
+        <div class="color-swatch" style="background-color: #F59E0B; color: #0F172A;">#F59E0B<span>Festivo Gold</span></div>
+      </div>
+    </div>
+
+    <!-- LIGHT MODE CARD -->
+    <div class="brand-card light">
+      <span class="badge">Festivo.sk • Light Mode (eGov / Oficiálne dokumenty)</span>
+      <img src="../public/festivo-logo-light.svg" alt="Festivo Light Logo" style="width:100%; max-height:95px;" />
+      <div class="divider"></div>
+      <div class="symbol-explain">
+        <strong>Použitie na svetlom pozadí:</strong><br/>
+        Optimalizované pre hlavičku webu <code>festivo.sk</code>, hlavičkové papiere pre obecné úrady, krycie listy k VZN, účtovným smerniciam, kontrolným listom finančnej kontroly a cenovým ponukám k zákazkám malého rozsahu.
+      </div>
+      <div class="divider"></div>
+      <div style="display:flex; align-items:center; gap:20px;">
+        <img src="../public/festivo-icon.svg" alt="Festivo Icon" style="width:68px; height:68px;" />
+        <div class="symbol-explain">
+          <strong>Samostatný symbol (Favicon / Pečať):</strong><br/>
+          Vhodný pre mobilnú ikonu, vodoznak na PDF dokumentoch pre obce a profilovú fotku na sociálnych sieťach.
+        </div>
+      </div>
+    </div>
+  </div>
+</body>
+</html>

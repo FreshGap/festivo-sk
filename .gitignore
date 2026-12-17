@@ -1,0 +1,22 @@
+# Dependencies & build output
+/node_modules
+/.next/
+/out/
+/build/
+/.vercel
+tsconfig.tsbuildinfo
+
+# Local environment secrets (configured on Vercel instead)
+.env
+.env.local
+.env.*.local
+
+# Local fallback JSON data (production uses Supabase Storage)
+/data/
+
+# OS & editor & MS Word temp lock files
+~$*
+*.log
+npm-debug.log*
+.DS_Store
+Thumbs.db

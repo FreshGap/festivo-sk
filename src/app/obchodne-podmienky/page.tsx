@@ -1,0 +1,301 @@
+"use client";
+
+import React from "react";
+import Link from "next/link";
+
+export default function ObchodnePodmienkyPage() {
+  return (
+    <div className="min-h-screen flex flex-col bg-slate-50 text-slate-900">
+      {/* HEADER */}
+      <header className="sticky top-0 z-40 bg-white/95 backdrop-blur-md border-b border-slate-200/80 shadow-xs no-print">
+        <div className="max-w-6xl mx-auto px-4 sm:px-6 h-20 flex items-center justify-between gap-4">
+          <Link href="/" className="flex items-center gap-3">
+            <img
+              src="/festivo-logo-light.svg"
+              alt="Festivo.sk Logo"
+              className="h-12 w-auto object-contain"
+            />
+          </Link>
+
+          <div className="flex items-center gap-3">
+            <button
+              type="button"
+              onClick={() => window.print()}
+              className="px-4 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold text-xs transition cursor-pointer"
+            >
+              🖨️ Vytlačiť VOP
+            </button>
+            <Link
+              href="/"
+              className="px-4 py-2.5 rounded-xl bg-slate-900 hover:bg-teal-700 text-white font-bold text-xs transition"
+            >
+              &larr; Späť na hlavnú stránku
+            </Link>
+          </div>
+        </div>
+      </header>
+
+      {/* MAIN VOP DOCUMENT */}
+      <main className="flex-1 max-w-4xl w-full mx-auto px-4 sm:px-6 py-12">
+        <div className="bg-white rounded-3xl border border-slate-200 p-8 sm:p-12 shadow-sm space-y-8 text-sm leading-relaxed text-slate-700">
+          <div className="border-b border-slate-200 pb-6">
+            <span className="inline-block px-3 py-1 rounded-full bg-teal-50 text-teal-800 border border-teal-200 text-xs font-extrabold uppercase tracking-wider mb-3">
+              Platné a účinné znenie
+            </span>
+            <h1 className="text-2xl sm:text-4xl font-extrabold text-slate-900 tracking-tight">
+              Všeobecné obchodné podmienky portálu FESTIVO.SK
+            </h1>
+            <p className="text-xs text-slate-500 mt-2">
+              Pre poskytovanie odborných administratívnych, procesných, normatívnych a IT služieb
+              pre územnú samosprávu (obce a mestá) v Slovenskej republike.
+            </p>
+          </div>
+
+          {/* ČLÁNOK I */}
+          <section className="space-y-3">
+            <h2 className="text-lg font-extrabold text-slate-900">
+              Článok I. Úvodné ustanovenia, identifikácia Poskytovateľa a vymedzenie subjektov
+            </h2>
+            <p>
+              1. Tieto Všeobecné obchodné podmienky (ďalej len „<strong>VOP</strong>“) upravujú
+              práva a povinnosti zmluvných strán pri poskytovaní služieb prostredníctvom webového
+              portálu <strong>festivo.sk</strong> prevádzkovaného Poskytovateľom:
+            </p>
+            <div className="p-4 sm:p-5 rounded-2xl bg-slate-50 border border-slate-200 grid sm:grid-cols-2 gap-x-6 gap-y-2 text-xs sm:text-sm">
+              <div>
+                <span className="text-slate-500">Obchodné meno:</span>{" "}
+                <strong className="text-slate-900">Basha s.r.o.</strong>
+              </div>
+              <div>
+                <span className="text-slate-500">Sídlo:</span>{" "}
+                <strong className="text-slate-900">SNP 90, 919 04 Smolenice</strong>
+              </div>
+              <div>
+                <span className="text-slate-500">IČO:</span>{" "}
+                <strong className="text-slate-900">47 056 444</strong>
+              </div>
+              <div>
+                <span className="text-slate-500">DIČ:</span>{" "}
+                <strong className="text-slate-900">
+                  2023739773 (Poskytovateľ nie je platcom DPH)
+                </strong>
+              </div>
+              <div className="sm:col-span-2">
+                <span className="text-slate-500">Zápis v registri:</span>{" "}
+                <strong className="text-slate-900">
+                  Obchodný register Okresného súdu Trnava, Oddiel: Sro, Vložka číslo: 31178/T
+                </strong>
+              </div>
+              <div>
+                <span className="text-slate-500">Bankové spojenie (IBAN):</span>{" "}
+                <strong className="text-slate-900 font-mono">SK87 8330 0000 0023 0201 4167</strong>
+              </div>
+              <div>
+                <span className="text-slate-500">Kontaktný e-mail:</span>{" "}
+                <strong className="text-slate-900">info@festivo.sk</strong>
+              </div>
+            </div>
+            <p>
+              2. <strong>Objednávateľom</strong> sa rozumie subjekt verejnej správy – najmä obec,
+              mesto, mestská časť, rozpočtová alebo príspevková organizácia zriadená obcou v zmysle
+              zákona SNR č. 369/1990 Zb. o obecnom zriadení v znení neskorších predpisov, prípadne
+              iný právnický subjekt, ktorý odošle elektronickú objednávku alebo dopyt cez portál
+              festivo.sk.
+            </p>
+            <p>
+              3. Právne vzťahy medzi Poskytovateľom a Objednávateľom sa riadia zákonom č. 513/1991
+              Zb. Obchodný zákonník v platnom znení, s prihliadnutím na špecifické povinnosti
+              samospráv podľa zákona č. 357/2015 Z. z. o finančnej kontrole a audite, zákona č.
+              343/2015 Z. z. o verejnom obstarávaní a zákona č. 211/2000 Z. z. o slobodnom prístupe
+              k informáciám.
+            </p>
+          </section>
+
+          {/* ČLÁNOK II */}
+          <section className="space-y-3">
+            <h2 className="text-lg font-extrabold text-slate-900">
+              Článok II. Predmet a charakter poskytovaných služieb
+            </h2>
+            <p>
+              1. Poskytovateľ dodáva Objednávateľovi odborné služby rozdelené do týchto oblastí:
+            </p>
+            <ul className="list-disc pl-6 space-y-1.5">
+              <li>
+                <strong>AI Diagnostika plnenia povinností obce:</strong> technicko-administratívny
+                a procesný prehľad verejne zverejnených všeobecne záväzných nariadení (VZN),
+                strategických rozvojových dokumentov (PHSR, KPSS) a interných smerníc obce.
+              </li>
+              <li>
+                <strong>GDPR AI Diagnostika webového sídla a zverejnených dokumentov:</strong>{" "}
+                automatizované a odborné prehľadanie podstránok a PDF dokumentov zverejnených na
+                webovom sídle Objednávateľa (s rešpektovaním časovej pôsobnosti GDPR od 25. 5. 2018)
+                za účelom identifikácie rizikovo zverejnených osobných údajov fyzických osôb (napr.
+                rodné čísla, čísla OP, dátumy narodenia, neanonymizované skeny) s vypracovaním PDF
+                protokolu s URL odkazmi na nápravu.
+              </li>
+              <li>
+                <strong>Príprava návrhov VZN, PHSR, účtovných a interných smerníc:</strong>{" "}
+                spracovanie odborných podkladov a dokumentov šitých na mieru konkrétnej obci alebo
+                mestu, dôvodových správ, návrhov uznesení zastupiteľstva, Programu hospodárskeho
+                rozvoja a sociálneho rozvoja obce (PHSR / PRO), agendy nájomných bytov (ŠFRB) a
+                automatizácie administratívnych procesov pomocou AI.
+              </li>
+              <li>
+                <strong>Digitálne služby, Grafika, Digitálny strážca lehôt a IT podpora:</strong>{" "}
+                tvorba grafických podkladov, softvérových mikronástrojov, evidencia a stráženie
+                lehôt povinných revízií majetku obce a poskytovanie IT podpory.
+              </li>
+            </ul>
+            <div className="p-4 rounded-2xl bg-slate-50 border border-slate-200 text-xs text-slate-700">
+              <strong>Výslovné legislatívne vymedzenie charakteru služieb:</strong> Služby a výstupy
+              Poskytovateľa majú charakter odborného ekonomického, účtovno-metodického,
+              administratívno-procesného a IT poradenstva. Výstupy z AI Diagnostiky a návrhy
+              dokumentov <strong>nenahrádzajú štatutárny audit účtovnej závierky</strong> podľa
+              zákona č. 423/2015 Z. z. o štatutárnom audite ani{" "}
+              <strong>poskytovanie právnych služieb (advokáciu)</strong> podľa zákona č. 586/2003
+              Z. z. o advokácii. Finálne pripomienkovanie, schválenie a vydanie VZN alebo interného
+              predpisu patrí do výlučnej zákonnej právomoci príslušných orgánov obce (starosta obce
+              a obecné zastupiteľstvo).
+            </div>
+          </section>
+
+          {/* ČLÁNOK III */}
+          <section className="space-y-3">
+            <h2 className="text-lg font-extrabold text-slate-900">
+              Článok III. Objednávka služieb a režim verejného obstarávania
+            </h2>
+            <p>
+              1. Objednávateľ si objednáva služby vyplnením a odoslaním objednávkového formulára na
+              portáli <strong>festivo.sk</strong> alebo zaslaním oficiálnej objednávky obce
+              (e-mailom) opatrenej číslom objednávky a záznamom o vykonaní základnej finančnej
+              kontroly podľa § 7 zákona č. 357/2015 Z. z.
+            </p>
+            <p>
+              2. Vzhľadom na cenníkový rozsah služieb spadajú dodávané služby do kategórie{" "}
+              <strong>zákaziek malého rozsahu do 50 000 EUR bez DPH</strong> podľa § 1 ods. 14
+              zákona č. 343/2015 Z. z. o verejnom obstarávaní, na ktoré sa nevzťahujú formálne
+              postupy zákona o verejnom obstarávaní a obce ich obstarávajú priamou objednávkou alebo
+              prieskumom trhu podľa vlastnej internej smernice.
+            </p>
+          </section>
+
+          {/* ČLÁNOK IV */}
+          <section className="space-y-3">
+            <h2 className="text-lg font-extrabold text-slate-900">
+              Článok IV. Ceny, garancie a platobné podmienky
+            </h2>
+            <p>
+              1. <strong>Konečné ceny (Nie sme platcom DPH):</strong> Poskytovateľ nie je platcom
+              dane z pridanej hodnoty (DPH). Všetky ceny uvedené na portáli festivo.sk, v
+              konfigurátore služieb a v cenových ponukách sú <strong>konečné</strong> a nepripočítava
+              sa k nim žiadna ďalšia daň.
+            </p>
+            <p>
+              2. <strong>Garancia „Bez nálezu = 0 €“ pri GDPR AI Diagnostike (30 €):</strong> Cena
+              za hĺbkovú GDPR AI Diagnostiku webového sídla a zverejnených PDF dokumentov obce je{" "}
+              <strong>30 €</strong>. Poskytovateľ garantuje, že ak počas výkonu GDPR AI Diagnostiky
+              nebude na webovom sídle Objednávateľa identifikovaný žiadny GDPR incident ani
+              nedostatok, Poskytovateľ túto službu Objednávateľovi{" "}
+              <strong>nebude fakturovať (0 €)</strong>.
+            </p>
+            <p>
+              3. <strong>Mesačný paušál (149 € / mesiac):</strong> V rámci mesačného paušálu
+              (Grafika, IT podpora a Digitálny strážca lehôt a revízií) zahŕňa mesačný
+              paušál <strong>149 € / mesiac</strong> rozsah práce do{" "}
+              <strong>5 hodín mesačne</strong>. V prípade požiadavky Objednávateľa na práce nad
+              rámec 5 hodín v danom kalendárnom mesiaci sa každá ďalšia začatá hodina účtuje sadzbou{" "}
+              <strong>+ 30 € / hodina</strong>, a to vždy len po predchádzajúcom odsúhlasení rozsahu
+              Objednávateľom.
+            </p>
+            <p>
+              4. <strong>Fakturácia a splatnosť:</strong> Úhrada prebieha bezhotovostným prevodom na
+              základe faktúry vystavenej Poskytovateľom po dodaní výstupu (alebo mesačne pri
+              paušálnych službách). Štandardná splatnosť faktúr pre samosprávy je{" "}
+              <strong>14 dní</strong> odo dňa doručenia (po dohode s obcou je možné splatnosť
+              predĺžiť na 30 dní). Objednávateľ je oprávnený zverejniť objednávku, zmluvu a faktúru
+              v súlade s § 5a a § 5b zákona č. 211/2000 Z. z.
+            </p>
+          </section>
+
+          {/* ČLÁNOK V */}
+          <section className="space-y-3">
+            <h2 className="text-lg font-extrabold text-slate-900">
+              Článok V. Dodanie služieb a súčinnosť
+            </h2>
+            <p>
+              1. Poskytovateľ dodáva objednané služby elektronicky (vo formátoch PDF, DOCX alebo
+              elektronickým odovzdaním výstupu) v lehote primeranej rozsahu objednávky a po dodaní
+              nevyhnutných vstupných údajov zo strany Objednávateľa, pričom presný termín dodania
+              je vždy predmetom individuálnej dohody pri potvrdení objednávky:
+            </p>
+            <ul className="list-disc pl-6 space-y-1">
+              <li>
+                <strong>Diagnostika a jednotlivé smernice:</strong> AI Diagnostika obce (50 €),
+                GDPR AI Diagnostika (30 €), Aktualizácia Smernice o verejnom obstarávaní do
+                50 000 € (249 €).
+              </li>
+              <li>
+                <strong>Komplexné balíky a dokumenty na mieru:</strong> Tvorba a aktualizácia VZN a
+                interných smerníc na mieru (119 € / dokument), Program hospodárskeho rozvoja a
+                sociálneho rozvoja obce – PHSR / PRO (790 €), Systém pre obecné nájomné byty ŠFRB
+                (790 €), Zefektívnenie procesov a nasadenie AI automatizácií (kalkulácia na mieru
+                podľa náročnosti).
+              </li>
+            </ul>
+          </section>
+
+          {/* ČLÁNOK VI */}
+          <section className="space-y-3">
+            <h2 className="text-lg font-extrabold text-slate-900">
+              Článok VI. Mlčanlivosť a ochrana osobných údajov (GDPR)
+            </h2>
+            <p>
+              1. Poskytovateľ sa zaväzuje zachovávať prísnu mlčanlivosť o všetkých interných
+              dokumentoch, účtovných podkladoch a zistených GDPR incidentoch Objednávateľa. Výstupný
+              protokol z GDPR AI Diagnostiky je odovzdaný výhradne oprávnenému zástupcovi obce
+              (starosta, prednosta, hlavný kontrolór alebo zodpovedná osoba DPO).
+            </p>
+            <p>
+              2. Poskytovateľ spracúva kontaktné údaje zástupcov Objednávateľa (meno, funkcia,
+              služobný e-mail, telefón) výlučne na účely plnenia zmluvy, komunikácie a fakturácie v
+              súlade s Nariadením (EÚ) 2016/679 (GDPR) a zákonom č. 18/2018 Z. z. o ochrane osobných
+              údajov.
+            </p>
+          </section>
+
+          {/* ČLÁNOK VII */}
+          <section className="space-y-3">
+            <h2 className="text-lg font-extrabold text-slate-900">
+              Článok VII. Reklamácie a záverečné ustanovenia
+            </h2>
+            <p>
+              1. V prípade, že Objednávateľ (alebo hlavný kontrolór obce) zistí v dodanom návrhu
+              smernice, VZN alebo iného výstupu formálny či vecný nedostatok, Poskytovateľ sa
+              zaväzuje bezplatne zapracovať pripomienky a upraviť výstup bez zbytočného odkladu od
+              uplatnenia požiadavky.
+            </p>
+            <p>
+              2. Tieto Všeobecné obchodné podmienky nadobúdajú platnosť a účinnosť dňom ich
+              zverejnenia na portáli <strong>festivo.sk</strong>. Odoslaním elektronickej objednávky
+              Objednávateľ potvrdzuje, že sa s týmito VOP oboznámil a v plnom rozsahu s nimi
+              súhlasí.
+            </p>
+          </section>
+        </div>
+      </main>
+
+      {/* FOOTER */}
+      <footer className="bg-slate-950 text-slate-400 py-10 border-t border-slate-800 text-xs no-print">
+        <div className="max-w-6xl mx-auto px-4 sm:px-6 flex flex-col sm:flex-row items-center justify-between gap-4">
+          <div className="flex items-center gap-3">
+            <img src="/festivo-logo-dark.svg" alt="Festivo.sk" className="h-8 w-auto" />
+            <span>© {new Date().getFullYear()} FESTIVO.SK – Všetky práva vyhradené.</span>
+          </div>
+          <Link href="/" className="text-teal-400 hover:underline font-bold">
+            &larr; Návrat na hlavnú stránku festivo.sk
+          </Link>
+        </div>
+      </footer>
+    </div>
+  );
+}
