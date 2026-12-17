@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
-import { Resend } from "resend";
 import { saveFestivoJsonItem } from "@/lib/festivoStorage";
+import { sendOutboundFestivoEmail } from "@/lib/festivoOutreach";
 import {
   MUNICIPAL_CHECKLIST,
   LEGISLATION_LAST_REVIEWED,
@@ -10,10 +10,6 @@ import { validatePublicTargetUrl } from "@/lib/security";
 import { crawlMunicipalWebsite, smartHttpGet } from "@/lib/municipalCrawler";
 import { extractFullPdfText } from "@/lib/pdfExtractor";
 import { requireStudioAuth } from "@/lib/studioAuth";
-
-const resend = process.env.RESEND_API_KEY
-  ? new Resend(process.env.RESEND_API_KEY)
-  : null;
 
 export async function POST(req: NextRequest) {
   const unauthorized = requireStudioAuth(req);
@@ -198,20 +194,17 @@ E-mail: info@festivo.sk
 Web: https://festivo.sk`;
 
     let emailSent = false;
-    if (sendEmailNow && mayorEmail && resend) {
+    if (sendEmailNow && mayorEmail) {
       try {
-        await resend.emails.send({
-          from:
-            (process.env.FESTIVO_RESEND_FROM || "").trim() ||
-            "Festivo.sk pre Samosprávy <onboarding@resend.dev>",
-          to: [mayorEmail],
-          replyTo: "info@festivo.sk",
+        const sendRes = await sendOutboundFestivoEmail({
+          to: mayorEmail,
           subject: generatedSubject,
           text: generatedBody,
+          replyToOverride: "info@festivo.sk",
         });
-        emailSent = true;
+        emailSent = sendRes.ok;
       } catch (e) {
-        console.warn("Resend outreach warning:", e);
+        console.warn("Zoho SMTP outreach warning:", e);
       }
     }
 
