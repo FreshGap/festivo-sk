@@ -345,8 +345,10 @@ export function isPartnerMunicipalityBlocked(
   return null;
 }
 
-export async function saveOutreachState(state: FestivoOutreachState): Promise<void> {
-  await saveFestivoJsonObject(OUTREACH_STORAGE_KEY, state);
+export async function saveOutreachState(
+  state: FestivoOutreachState
+): Promise<{ savedToSupabase: boolean; supabaseError?: string }> {
+  return saveFestivoJsonObject(OUTREACH_STORAGE_KEY, state);
 }
 
 export function toSafeClientState(state: FestivoOutreachState): SafeOutreachStateForClient {

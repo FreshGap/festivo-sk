@@ -120,7 +120,17 @@ export async function POST(req: NextRequest) {
         state.mailbox.encryptedPass = encryptSecret(String(mb.smtpPass).trim());
       }
       state.mailbox.lastError = null;
-      await saveOutreachState(state);
+      const saveRes = await saveOutreachState(state);
+      if (process.env.VERCEL && !saveRes.savedToSupabase) {
+        return NextResponse.json(
+          {
+            ok: false,
+            error: `Schránka sa neuložila do Supabase Storage (${saveRes.supabaseError || "neznáma chyba"}). Skontrolujte SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY a bucket 'admin-private'.`,
+            state: toSafeClientState(state),
+          },
+          { status: 500 }
+        );
+      }
       return NextResponse.json({
         ok: true,
         message: "Nastavenia odosielacej schránky boli bezpečne uložené.",
