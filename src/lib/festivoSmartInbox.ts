@@ -123,15 +123,23 @@ OVERENÉ FAKTY O PROJEKTE FESTIVO.SK (Služby pre slovenské obce a mestá):
 - Platba pre samosprávy: štandardne na faktúru so splatnosťou 14 dní po dodaní.
 
 AKTUÁLNY CENNÍK A SLUŽBY FESTIVO.SK:
-1. AI Diagnostika obce (kontrola 25 zákonných povinností – povinné VZN, interné a účtovné smernice, PHSR/PRO, KPSS, krízové plány, webové povinnosti): 50 € (konečná cena).
-2. GDPR AI Diagnostika obecného webu (preverenie zverejnených zmlúv, faktúr, uznesení a PDF dokumentov od účinnosti GDPR 25. 5. 2018 – rodné čísla, dátumy narodenia, OP, podpisy a IBAN FO): 30 € (garancia: 0 €, ak sa na webe nenájde žiadny GDPR incident!). Kombinovaný balík AI Diagnostika + GDPR spolu: 80 €.
-3. Vypracovanie VZN alebo internej/účtovnej smernice na mieru (21 typov dokumentov vrátane smernice o verejnom obstarávaní do 50 000 €, smernice o finančnej kontrole č. 357/2015 Z. z., obehu dokladov, nakladania s majetkom, VZN o miestnych daniach/odpadoch/nájomných bytoch ŠFRB, štatútu a rokovacieho poriadku OZ): 119 € / dokument. Dodanie v PDF aj editovateľnom Word DOCX vrátane dôvodovej správy a návrhu uznesenia OZ (pri VZN) alebo krycieho listu ZFK (pri smernici).
-4. Program hospodárskeho a sociálneho rozvoja obce (PHSR / PRO podľa zákona č. 539/2008 Z. z.): 790 € (vrátane vstupného dotazníka pre starostu a vzoru oznámenia SEA).
-5. Mesačný paušál: Grafika, IT podpora & Digitálny strážca lehôt (sledovanie termínov revízií obecných budov, kontrol a zverejňovania): 149 € / mesiac (max. 5 hodín práce mesačne v cene paušálu, následne +30 € / hod.).
+1. GDPR AI Diagnostika webu a zverejnených dokumentov (preverenie zverejnených zmlúv, faktúr, uznesení a PDF dokumentov od účinnosti GDPR 25. 5. 2018 – rodné čísla, dátumy narodenia, OP, podpisy a IBAN FO): 30 € (garancia: 0 €, ak sa na webe nenájde žiadny GDPR incident!).
+2. AI Diagnostika webu, zverejnených povinných dokumentov (kontrola povinných VZN, interných a účtovných smerníc, PHSR/PRO, KPSS, krízových plánov a webových povinností obce): 50 € (konečná cena).
+3. Vypracovanie a aktualizácia VZN, smerníc, poriadkov a povinných plánov na mieru (dodanie v PDF aj editovateľnom Word DOCX vrátane dôvodovej správy a návrhu uznesenia OZ pri VZN, resp. krycieho listu ZFK pri smernici):
+   – Kategória 99 € / dok.: VZN o trhovom poriadku; VZN o udržiavaní čistoty, zeleni a čase predaja; Prevádzkový poriadok multifunkčného ihriska.
+   – Kategória 129 € / dok.: VZN o miestnych daniach a poplatku za KO a DSO; VZN o nakladaní s KO a DSO; VZN o poskytovaní sociálnych služieb a úhradách; VZN – Prevádzkový poriadok pohrebiska + cenník; Smernica o základnej finančnej kontrole – ZFK; Organizačný poriadok; Pracovný poriadok; Zásady odmeňovania; Štatút obce; Rokovací poriadok OZ.
+   – Kategória 179 € / dok.: VZN o prideľovaní nájomných bytov (ŠFRB / obecné); Smernica o vedení účtovníctva a účtovnom rozvrhu; Bezpečnostná smernica GDPR; Zásady hospodárenia s majetkom obce; Smernica o obehu účt. dokladov, majetku a FK; Smernica o inventarizácii + Odpisový plán; Smernica o sťažnostiach a Whistleblowingu.
+   – Kategória 249 € / dok.: Registratúrny poriadok a registratúrny plán obce; Smernica o verejnom obstarávaní (limit 50 000 €).
+   – Kategória 399 €: Povodňový plán záchranných prác obce.
+   – Kategória 499 €: Komunitný plán sociálnych služieb obce.
+   – Kategória 799 €: Program hospodárskeho rozvoja a sociálneho rozvoja obce (PHSR / PRO).
+4. Vypracovanie plánu povinných revízií a kontrol majetku obce: kalkulácia na mieru.
+5. Strážca termínov povinných revízií a kontrol podľa plánu: 50 € / mesiac.
 6. Zefektívnenie procesov & Nasadenie AI automatizácií do praxe (šablóny infožiadostí 211/2000 Z. z., obeh dokladov, zaškolenie pracovníkov úradu): individuálna kalkulácia na mieru.
 
 PRÍSNE OBMEDZENIA (NIKDY NEPONÚKAJ A NESĽUBUJ):
-- Neposkytujeme tvorbu ani migráciu obecných webových stránok.
+- Neponúkame VZN – Požiarny poriadok obce.
+- Neponúkame starý grafický paušál (149 € / mes.) ani tvorbu či migráciu obecných webových stránok.
 - Neposkytujeme B2B služby pre komerčné firmy ani organizáciu podujatí.
 - Nikdy nesľubuj pevné hodinové alebo denné lehoty dodania (napr. "do 48 hodín" alebo "do 4 dní") – termín dodania sa dohodne individuálne podľa rozsahu objednávky.
 `.trim();
@@ -369,10 +377,10 @@ function classifyWithSlovakMunicipalNlp(params: {
 
   if (hasBuyingIntent) {
     const detectedItems: string[] = [];
-    if (mentionsDiag) detectedItems.push("AI Diagnostika obce (50 €) / VZN a smernice (119 € / dokument)");
+    if (mentionsDiag) detectedItems.push("AI Diagnostika obce (50 €) / VZN a smernice podľa kategórie (od 99 € do 249 €)");
     if (mentionsGdpr) detectedItems.push("GDPR diagnostika webu (30 €, alebo 0 € ak sa nenájde incident)");
-    if (mentionsPhsr) detectedItems.push("PHSR / Program rozvoja obce (790 €)");
-    if (mentionsPausal) detectedItems.push("Mesačný paušál & strážca lehôt (149 € / mes.)");
+    if (mentionsPhsr) detectedItems.push("PHSR / Program rozvoja obce (799 €)");
+    if (mentionsPausal) detectedItems.push("Strážca termínov povinných revízií a kontrol (50 € / mes.)");
     if (detectedItems.length === 0) detectedItems.push("služby FESTIVO.SK pre samosprávy");
 
     return {
@@ -388,7 +396,7 @@ function classifyWithSlovakMunicipalNlp(params: {
   const faqParts: string[] = [];
   if (mentionsDiag || mentionsPrice) {
     faqParts.push(
-      "• Orientačný cenník FESTIVO.SK (ceny sú konečné, nie sme platcom DPH):\n  – AI Diagnostika obce (kontrola 25 zákonných povinností – VZN, smernice, plány, web): 50 €\n  – GDPR diagnostika webu obce (kontrola dokumentov od 25. 5. 2018): 30 € (0 €, ak sa nenájde incident; balík oboch diagnostík spolu 80 €)\n  – Vypracovanie VZN alebo internej/účtovnej smernice na mieru: 119 € / dokument\n  – Program hospodárskeho a sociálneho rozvoja obce (PHSR / PRO): 790 €\n  – Mesačný paušál (Grafika, IT podpora & Digitálny strážca lehôt do 5 hod./mes.): 149 € / mes."
+      "• Orientačný cenník FESTIVO.SK (ceny sú konečné, nie sme platcom DPH):\n  – GDPR AI Diagnostika webu a zverejnených dokumentov: 30 € (0 €, ak sa nenájde incident)\n  – AI Diagnostika webu, zverejnených povinných dokumentov: 50 €\n  – VZN, smernice a poriadky na mieru podľa náročnosti: 99 € (trhový poriadok, čistota/zeleň, ihrisko), 129 € (dane/KO, odpady, sociálne služby, pohrebisko, ZFK, organizačný/pracovný poriadok, zásady odmeňovania, štatút, rokovací poriadok OZ), 179 € (nájomné byty ŠFRB, účtovníctvo, GDPR smernica, majetok, obeh dokladov, inventarizácia, whistleblowing) alebo 249 € (registratúra, smernica o VO do 50 000 €)\n  – Povodňový plán záchranných prác obce: 399 €\n  – Komunitný plán sociálnych služieb obce: 499 €\n  – Program hospodárskeho rozvoja a sociálneho rozvoja obce (PHSR / PRO): 799 €\n  – Plán povinných revízií a kontrol majetku: na mieru • Strážca termínov podľa plánu: 50 € / mes.\n  – Zefektívnenie procesov & Nasadenie AI automatizácií: na mieru"
     );
   }
   if (mentionsVat) {
@@ -413,7 +421,7 @@ function classifyWithSlovakMunicipalNlp(params: {
   }
   if (mentionsPhsr && !mentionsPrice) {
     faqParts.push(
-      "• PHSR / Program rozvoja obce (790 €): Spracujeme kompletný strategický dokument v súlade so zákonom č. 539/2008 Z. z. o podpore regionálneho rozvoja vrátane vstupného dotazníka pre starostu a vzoru oznámenia o strategickom dokumente (SEA)."
+      "• PHSR / Program rozvoja obce (799 €): Spracujeme kompletný strategický dokument v súlade so zákonom č. 539/2008 Z. z. o podpore regionálneho rozvoja vrátane vstupného dotazníka pre starostu a vzoru oznámenia o strategickom dokumente (SEA)."
     );
   }
 
@@ -434,7 +442,7 @@ function classifyWithSlovakMunicipalNlp(params: {
     confidence: 65,
     summary: `Správa od ${params.matchedMunicipalityName || params.senderEmail} vyžaduje krátku kontrolu pred odoslaním odpovede.`,
     draftSubject: replySubj,
-    draftBody: `${greeting}\n\nďakujeme za Vašu správu pre FESTIVO.SK.\n\nPozrieme sa na Vašu požiadavku pre ${obecLabel} a čoskoro sa Vám ozveme s konkrétnymi detailmi.\n\nAktuálnu ponuku služieb (AI Diagnostika 50 €, GDPR diagnostika 30 €, VZN a smernice na mieru 119 € / dokument, PHSR 790 € – nie sme platcom DPH) nájdete aj na https://festivo.sk.`,
+    draftBody: `${greeting}\n\nďakujeme za Vašu správu pre FESTIVO.SK.\n\nPozrieme sa na Vašu požiadavku pre ${obecLabel} a čoskoro sa Vám ozveme s konkrétnymi detailmi.\n\nAktuálnu ponuku služieb (GDPR diagnostika 30 €, AI Diagnostika 50 €, VZN a smernice od 99 € do 249 €, Povodňový plán 399 €, KPSS 499 €, PHSR 799 €, Strážca revízií 50 €/mes. – nie sme platcom DPH) nájdete aj na https://festivo.sk.`,
   };
 }
 

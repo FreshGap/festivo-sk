@@ -141,9 +141,13 @@ export default function ObchodnePodmienkyPage() {
                 automatizácie administratívnych procesov pomocou AI.
               </li>
               <li>
-                <strong>Digitálne služby, Grafika, Digitálny strážca lehôt a IT podpora:</strong>{" "}
-                tvorba grafických podkladov, softvérových mikronástrojov, evidencia a stráženie
-                lehôt povinných revízií majetku obce a poskytovanie IT podpory.
+                <strong>
+                  Plán povinných revízií a kontrol majetku obce, Strážca termínov revízií a AI
+                  automatizácia procesov:
+                </strong>{" "}
+                zmapovanie obecných budov a zariadení s vypracovaním plánu povinných revízií a
+                kontrol, priebežné digitálne stráženie lehôt revízií a kontrol podľa plánu a
+                zefektívnenie administratívnych procesov pomocou AI.
               </li>
             </ul>
             <div className="p-4 rounded-2xl bg-slate-50 border border-slate-200 text-xs text-slate-700">
@@ -198,20 +202,145 @@ export default function ObchodnePodmienkyPage() {
               nedostatok, Poskytovateľ túto službu Objednávateľovi{" "}
               <strong>nebude fakturovať (0 €)</strong>.
             </p>
+            <div className="space-y-2 pt-1">
+              <p>
+                3. <strong>Prehľad aktuálneho cenníka jednorazových a mesačných služieb (konečné ceny):</strong>
+              </p>
+              <div className="overflow-x-auto rounded-2xl border border-slate-200">
+                <table className="w-full text-left border-collapse text-xs sm:text-sm">
+                  <thead className="bg-slate-900 text-white">
+                    <tr>
+                      <th className="px-4 py-2.5 font-bold">Služba / Kategória dokumentov</th>
+                      <th className="px-4 py-2.5 font-bold text-right whitespace-nowrap">
+                        Konečná cena
+                      </th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-200 bg-white">
+                    <tr>
+                      <td className="px-4 py-2.5">
+                        <strong>GDPR AI Diagnostika webu a zverejnených dokumentov</strong>{" "}
+                        <span className="text-slate-500">(garancia: 0 €, ak sa nič nenájde)</span>
+                      </td>
+                      <td className="px-4 py-2.5 text-right font-extrabold text-slate-900 whitespace-nowrap">
+                        30 €
+                      </td>
+                    </tr>
+                    <tr>
+                      <td className="px-4 py-2.5">
+                        <strong>AI Diagnostika webu, zverejnených povinných dokumentov</strong>
+                      </td>
+                      <td className="px-4 py-2.5 text-right font-extrabold text-slate-900 whitespace-nowrap">
+                        50 €
+                      </td>
+                    </tr>
+                    <tr className="bg-slate-50/70">
+                      <td className="px-4 py-2.5">
+                        <strong>Kategória po 99 €:</strong> VZN o trhovom poriadku; VZN o udržiavaní
+                        čistoty, zeleni a čase predaja; Prevádzkový poriadok multifunkčného ihriska
+                      </td>
+                      <td className="px-4 py-2.5 text-right font-extrabold text-slate-900 whitespace-nowrap">
+                        99 € / dok.
+                      </td>
+                    </tr>
+                    <tr>
+                      <td className="px-4 py-2.5">
+                        <strong>Kategória po 129 €:</strong> VZN o miestnych daniach a poplatku za KO
+                        a DSO; VZN o nakladaní s KO a DSO; VZN o poskytovaní sociálnych služieb a
+                        úhradách; VZN – Prevádzkový poriadok pohrebiska + cenník; Smernica o
+                        základnej finančnej kontrole – ZFK; Organizačný poriadok; Pracovný poriadok;
+                        Zásady odmeňovania; Štatút obce; Rokovací poriadok OZ
+                      </td>
+                      <td className="px-4 py-2.5 text-right font-extrabold text-slate-900 whitespace-nowrap">
+                        129 € / dok.
+                      </td>
+                    </tr>
+                    <tr className="bg-slate-50/70">
+                      <td className="px-4 py-2.5">
+                        <strong>Kategória po 179 €:</strong> VZN o prideľovaní nájomných bytov (ŠFRB /
+                        obecné); Smernica o vedení účtovníctva a účtovnom rozvrhu; Bezpečnostná
+                        smernica GDPR; Zásady hospodárenia s majetkom obce; Smernica o obehu účt.
+                        dokladov, majetku a FK; Smernica o inventarizácii + Odpisový plán; Smernica o
+                        sťažnostiach a Whistleblowingu
+                      </td>
+                      <td className="px-4 py-2.5 text-right font-extrabold text-slate-900 whitespace-nowrap">
+                        179 € / dok.
+                      </td>
+                    </tr>
+                    <tr>
+                      <td className="px-4 py-2.5">
+                        <strong>Kategória po 249 €:</strong> Registratúrny poriadok a registratúrny
+                        plán obce; Smernica o verejnom obstarávaní (limit 50 000 €)
+                      </td>
+                      <td className="px-4 py-2.5 text-right font-extrabold text-slate-900 whitespace-nowrap">
+                        249 € / dok.
+                      </td>
+                    </tr>
+                    <tr className="bg-slate-50/70">
+                      <td className="px-4 py-2.5">
+                        <strong>Kategória po 399 €:</strong> Povodňový plán záchranných prác obce
+                      </td>
+                      <td className="px-4 py-2.5 text-right font-extrabold text-slate-900 whitespace-nowrap">
+                        399 €
+                      </td>
+                    </tr>
+                    <tr>
+                      <td className="px-4 py-2.5">
+                        <strong>Kategória po 499 €:</strong> Komunitný plán sociálnych služieb obce
+                      </td>
+                      <td className="px-4 py-2.5 text-right font-extrabold text-slate-900 whitespace-nowrap">
+                        499 €
+                      </td>
+                    </tr>
+                    <tr className="bg-slate-50/70">
+                      <td className="px-4 py-2.5">
+                        <strong>Kategória po 799 €:</strong> Program hospodárskeho rozvoja a
+                        sociálneho rozvoja obce (PHSR / PRO)
+                      </td>
+                      <td className="px-4 py-2.5 text-right font-extrabold text-slate-900 whitespace-nowrap">
+                        799 €
+                      </td>
+                    </tr>
+                    <tr>
+                      <td className="px-4 py-2.5">
+                        <strong>Vypracovanie plánu povinných revízií a kontrol majetku obce</strong>
+                      </td>
+                      <td className="px-4 py-2.5 text-right font-bold text-slate-800 whitespace-nowrap">
+                        Na mieru
+                      </td>
+                    </tr>
+                    <tr className="bg-slate-50/70">
+                      <td className="px-4 py-2.5">
+                        <strong>Strážca termínov povinných revízií a kontrol podľa plánu</strong>
+                      </td>
+                      <td className="px-4 py-2.5 text-right font-extrabold text-teal-800 whitespace-nowrap">
+                        50 € / mesiac
+                      </td>
+                    </tr>
+                    <tr>
+                      <td className="px-4 py-2.5">
+                        <strong>Zefektívnenie procesov &amp; Nasadenie AI automatizácií do praxe</strong>
+                      </td>
+                      <td className="px-4 py-2.5 text-right font-bold text-slate-800 whitespace-nowrap">
+                        Na mieru
+                      </td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+            </div>
             <p>
-              3. <strong>Mesačný paušál (149 € / mesiac):</strong> V rámci mesačného paušálu
-              (Grafika, IT podpora a Digitálny strážca lehôt a revízií) zahŕňa mesačný
-              paušál <strong>149 € / mesiac</strong> rozsah práce do{" "}
-              <strong>5 hodín mesačne</strong>. V prípade požiadavky Objednávateľa na práce nad
-              rámec 5 hodín v danom kalendárnom mesiaci sa každá ďalšia začatá hodina účtuje sadzbou{" "}
-              <strong>+ 30 € / hodina</strong>, a to vždy len po predchádzajúcom odsúhlasení rozsahu
-              Objednávateľom.
+              4. <strong>Mesačná služba – Strážca termínov povinných revízií a kontrol podľa plánu (50 € / mesiac):</strong>{" "}
+              Zahŕňa priebežné digitálne sledovanie termínov povinných revízií a kontrol majetku
+              obce a zasielanie včasných upozornení podľa vypracovaného plánu revízií. Úvodné
+              vypracovanie samotného plánu povinných revízií a kontrol sa oceňuje individuálne na
+              mieru podľa rozsahu majetku obce.
             </p>
             <p>
-              4. <strong>Fakturácia a splatnosť:</strong> Úhrada prebieha bezhotovostným prevodom na
+              5. <strong>Fakturácia a splatnosť:</strong> Úhrada prebieha bezhotovostným prevodom na
               základe faktúry vystavenej Poskytovateľom po dodaní výstupu (alebo mesačne pri
-              paušálnych službách). Štandardná splatnosť faktúr pre samosprávy je{" "}
-              <strong>14 dní</strong> odo dňa doručenia (po dohode s obcou je možné splatnosť
+              mesačnej službe Strážca termínov revízií). Štandardná splatnosť faktúr pre samosprávy
+              je <strong>14 dní</strong> odo dňa doručenia (po dohode s obcou je možné splatnosť
               predĺžiť na 30 dní). Objednávateľ je oprávnený zverejniť objednávku, zmluvu a faktúru
               v súlade s § 5a a § 5b zákona č. 211/2000 Z. z.
             </p>
@@ -230,16 +359,20 @@ export default function ObchodnePodmienkyPage() {
             </p>
             <ul className="list-disc pl-6 space-y-1">
               <li>
-                <strong>Diagnostika a jednotlivé smernice:</strong> AI Diagnostika obce (50 €),
-                GDPR AI Diagnostika (30 €), Aktualizácia Smernice o verejnom obstarávaní do
-                50 000 € (249 €).
+                <strong>Diagnostiky:</strong> GDPR AI Diagnostika webu a zverejnených dokumentov
+                (30 €, bez nálezu 0 €) a AI Diagnostika webu, zverejnených povinných dokumentov
+                (50 €).
               </li>
               <li>
-                <strong>Komplexné balíky a dokumenty na mieru:</strong> Tvorba a aktualizácia VZN a
-                interných smerníc na mieru (119 € / dokument), Program hospodárskeho rozvoja a
-                sociálneho rozvoja obce – PHSR / PRO (790 €), Systém pre obecné nájomné byty ŠFRB
-                (790 €), Zefektívnenie procesov a nasadenie AI automatizácií (kalkulácia na mieru
-                podľa náročnosti).
+                <strong>VZN, smernice, poriadky a strategické plány na mieru:</strong> dodanie
+                dokumentov v cenových kategóriách 99 €, 129 €, 179 €, 249 €, 399 € (Povodňový plán),
+                499 € (Komunitný plán sociálnych služieb) a 799 € (PHSR / PRO).
+              </li>
+              <li>
+                <strong>Revízie a AI automatizácie:</strong> Vypracovanie plánu povinných revízií a
+                kontrol (na mieru), Strážca termínov povinných revízií a kontrol podľa plánu
+                (50 € / mesiac), Zefektívnenie procesov &amp; Nasadenie AI automatizácií do praxe
+                (na mieru).
               </li>
             </ul>
           </section>

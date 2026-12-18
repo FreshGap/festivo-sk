@@ -359,7 +359,7 @@ export default function StudioInboxPanel() {
                   🤖 Nastavenie AI automatických odpovedí &amp; Zoho IMAP synchronizácie
                 </h3>
                 <p className="text-[11px] text-slate-400">
-                  AI pozná celý cenník Festivo.sk (50 € AI Diagnostika, 30 € / 0 € GDPR, 119 € VZN/Smernica, 790 € PHSR, 149 € paušál), neplatcovstvo DPH a ZVO do 50 000 €.
+                  AI pozná celý cenník Festivo.sk (30 € / 0 € GDPR, 50 € AI Diagnostika, VZN a smernice 99 € – 249 €, Povodňový plán 399 €, KPSS 499 €, PHSR 799 €, Strážca revízií 50 €/mes.), neplatcovstvo DPH a ZVO do 50 000 €.
                 </p>
               </div>
               <label className="flex items-center gap-2 px-3 py-1.5 rounded-xl bg-slate-900 border border-slate-700 text-xs font-extrabold cursor-pointer">

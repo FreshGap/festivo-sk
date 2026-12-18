@@ -183,13 +183,13 @@ ${
 
 Ako Vám vieme pomôcť:
 1. Aktualizácia Smernice o verejnom obstarávaní na nový limit 50 000 € bez DPH (§ 1 ods. 14 ZVO od 1. 8. 2024) vrátane vzoru základnej finančnej kontroly (§ 7 zákona č. 357/2015 Z. z.) – konečná cena 249 €.
-2. Balík VZN a účtovných/interných smerníc na mieru (s dôvodovou správou a návrhom uznesenia OZ) alebo kompletná agenda nájomných bytov (ŠFRB).
+2. VZN, smernice, poriadky a strategické plány na mieru (od 99 € / 129 € / 179 € / 249 €, Povodňový plán 399 €, KPSS 499 €, PHSR / PRO 799 €).
 3. Kompletná AI Diagnostika povinných VZN, smerníc a strategických plánov obce (50 €) a hĺbková GDPR AI Diagnostika dokumentov na webe (30 € – ak sa nenájde žiadny incident, neplatíte nič).
 
 S úctou a prianím pekného dňa,
 
 Tím FESTIVO.SK
-Partner pre modernú samosprávu, procesy a IT podporu
+Partner pre modernú samosprávu, predpisy a procesy
 E-mail: info@festivo.sk
 Web: https://festivo.sk`;
 

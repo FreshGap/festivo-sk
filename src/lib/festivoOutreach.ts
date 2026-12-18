@@ -213,7 +213,7 @@ export function resolveMunicipalSpintax(
 function buildDefaultState(): FestivoOutreachState {
   const nowIso = new Date().toISOString();
   const camp1Id = "camp-diagnostika-vzn-vo";
-  const camp2Id = "camp-phsr-790";
+  const camp2Id = "camp-phsr-799";
 
   return {
     settings: {
@@ -244,7 +244,7 @@ function buildDefaultState(): FestivoOutreachState {
     campaigns: [
       {
         id: camp1Id,
-        name: "Kampaň 1: AI Diagnostika (50 €), GDPR (30 €) & VZN/Smernice (119 €)",
+        name: "Kampaň 1: AI Diagnostika (50 €), GDPR (30 €) & VZN/Smernice (od 99 €)",
         subjectSpintax:
           "{Kontrola povinných VZN, smernice o VO (50 000 €) a GDPR|Prehľad legislatívnych povinností a GDPR na webe|Aktualizácia VZN, smerníc a kontrola GDPR} – {{obec}}",
         bodySpintax: `{{oslovenie}},
@@ -255,14 +255,14 @@ V projekte FESTIVO.SK (https://festivo.sk) dnes spájame túto prax z úradu s A
 
 • Hĺbková GDPR AI Diagnostika webu a zverejnených PDF dokumentov {{web}} za 30 € ({ak sa na webe nenájde žiadny incident, neplatíte nič – 0 €|s férovou garanciou: bez nálezu neplatíte nič}).
 • Kompletná AI Diagnostika povinných VZN a interných smerníc obce za 50 € (konečná cena – nie sme platcom DPH).
-• Vypracovanie alebo aktualizácia jednotlivých VZN a účtovných/interných smerníc presne na mieru {{obec}} za 119 € / dokument (vrátane dôvodovej správy, návrhu uznesenia OZ a krycích listov finančnej kontroly).
+• Vypracovanie alebo aktualizácia jednotlivých VZN a účtovných/interných smerníc presne na mieru {{obec}} od 99 € / 129 € / 179 € (Smernica o VO do 50 000 € a Registratúrny poriadok za 249 €, vrátane dôvodovej správy, návrhu uznesenia OZ a krycích listov finančnej kontroly).
 
 {Ak máte záujem o nezáväznú ukážku alebo preverenie Vášho webu, stačí odpovedať na tento e-mail|V prípade záujmu stačí krátko odpísať na túto správu} alebo si naklikať presný rozpočet na https://festivo.sk.
 
 S úctou a prianím pokojného dňa,
 
 Tím FESTIVO.SK
-Partner pre modernú samosprávu, procesy a IT podporu
+Partner pre modernú samosprávu, predpisy a procesy
 Web: https://festivo.sk
 (Ak si neželáte dostávať informácie pre samosprávy, odpíšte prosím slovom STOP.)`,
         createdAt: nowIso,
@@ -270,14 +270,14 @@ Web: https://festivo.sk
       },
       {
         id: camp2Id,
-        name: "Kampaň 2: Program rozvoja obce – PHSR / PRO za 790 €",
+        name: "Kampaň 2: Program rozvoja obce – PHSR / PRO za 799 €",
         subjectSpintax:
           "{Program hospodárskeho a sociálneho rozvoja (PHSR / PRO)|Aktualizácia PHSR / Programu rozvoja pre eurofondy a dotácie} – {{obec}}",
         bodySpintax: `{{oslovenie}},
 
 {chystáte sa v najbližšom období žiadať o dotácie z Envirofondu, ŠFRB alebo z Programu Slovensko|plánujete v obci nové investičné projekty financované z dotácií a eurofondov}? Podmienkou každej žiadosti je platný Program hospodárskeho rozvoja a sociálneho rozvoja obce (PHSR / PRO) so zapísaným zásobníkom projektov.
 
-Pre obce a mestá spracúvame kompletný PHSR / PRO na mieru (podľa § 8 zákona č. 539/2008 Z. z.) za pevnú konečnú cenu 790 € – vrátane analytickej a SWOT časti, zásobníka projektov, návrhu uznesenia OZ aj hotového Oznámenia o strategickom dokumente (SEA) pre Okresný úrad.
+Pre obce a mestá spracúvame kompletný PHSR / PRO na mieru (podľa § 8 zákona č. 539/2008 Z. z.) za pevnú konečnú cenu 799 € – vrátane analytickej a SWOT časti, zásobníka projektov, návrhu uznesenia OZ aj hotového Oznámenia o strategickom dokumente (SEA) pre Okresný úrad.
 
 {Ak Vám končí platnosť doterajšieho PHSR alebo ho potrebujete doplniť, stačí krátko odpovedať na tento e-mail|V prípade záujmu Vám radi pošleme krátky vstupný dotazník – stačí odpísať na túto správu}.
 

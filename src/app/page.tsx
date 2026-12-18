@@ -15,124 +15,186 @@ interface ServiceItem {
   deliverables: string[];
 }
 
-const VZN_SMERNICA_UNIT_PRICE = 119;
+interface PricedDocumentItem {
+  id: string;
+  group: string;
+  title: string;
+  price: number;
+}
 
-const VZN_SMERNICE_ITEMS: { id: string; group: string; title: string }[] = [
-  // VZN (vrátane dôvodovej správy a návrhu uznesenia OZ)
+const PRICED_DOCUMENT_TIERS: {
+  price: number;
+  categoryLabel: string;
+  items: PricedDocumentItem[];
+}[] = [
   {
-    id: "vzn-dane-poplatky",
-    group: "VZN",
-    title: "VZN o miestnych daniach a miestnom poplatku za komunálne odpady a DSO",
+    price: 99,
+    categoryLabel: "Kategória po 99 €",
+    items: [
+      { id: "vzn-trhovy-poriadok", group: "VZN", title: "VZN o trhovom poriadku", price: 99 },
+      {
+        id: "vzn-cistota-prevadzka",
+        group: "VZN",
+        title: "VZN o udržiavaní čistoty, zeleni a čase predaja",
+        price: 99,
+      },
+      {
+        id: "poriadok-ihrisko",
+        group: "Poriadok",
+        title: "Prevádzkový poriadok multifunkčného ihriska",
+        price: 99,
+      },
+    ],
   },
   {
-    id: "vzn-odpady",
-    group: "VZN",
-    title: "VZN o nakladaní s komunálnymi odpadmi a DSO (vrátane zberu textilu)",
+    price: 129,
+    categoryLabel: "Kategória po 129 €",
+    items: [
+      {
+        id: "vzn-dane-poplatky",
+        group: "VZN",
+        title: "VZN o miestnych daniach a poplatku za KO a DSO",
+        price: 129,
+      },
+      { id: "vzn-odpady", group: "VZN", title: "VZN o nakladaní s KO a DSO", price: 129 },
+      {
+        id: "vzn-socialne-sluzby",
+        group: "VZN",
+        title: "VZN o poskytovaní sociálnych služieb a úhradách",
+        price: 129,
+      },
+      {
+        id: "vzn-pohrebisko",
+        group: "VZN",
+        title: "VZN – Prevádzkový poriadok pohrebiska + cenník",
+        price: 129,
+      },
+      {
+        id: "smernica-zfk",
+        group: "Smernica",
+        title: "Smernica o základnej finančnej kontrole – ZFK",
+        price: 129,
+      },
+      { id: "organizacny-poriadok", group: "Poriadok", title: "Organizačný poriadok", price: 129 },
+      { id: "pracovny-poriadok", group: "Poriadok", title: "Pracovný poriadok", price: 129 },
+      { id: "zasady-odmenovania", group: "Norma", title: "Zásady odmeňovania", price: 129 },
+      { id: "statut-obce", group: "Norma", title: "Štatút obce", price: 129 },
+      { id: "rokovaci-poriadok-oz", group: "Poriadok", title: "Rokovací poriadok OZ", price: 129 },
+    ],
   },
   {
-    id: "vzn-socialne-sluzby",
-    group: "VZN",
-    title: "VZN o poskytovaní sociálnych služieb a spôsobe určenia úhrad",
+    price: 179,
+    categoryLabel: "Kategória po 179 €",
+    items: [
+      {
+        id: "vzn-byty",
+        group: "VZN",
+        title: "VZN o prideľovaní nájomných bytov (ŠFRB / obecné)",
+        price: 179,
+      },
+      {
+        id: "smernica-uctovnictvo",
+        group: "Smernica",
+        title: "Smernica o vedení účtovníctva a účtovnom rozvrhu",
+        price: 179,
+      },
+      {
+        id: "smernica-gdpr",
+        group: "Smernica",
+        title: "Bezpečnostná smernica GDPR",
+        price: 179,
+      },
+      {
+        id: "predpis-zasady-majetok",
+        group: "Norma",
+        title: "Zásady hospodárenia s majetkom obce",
+        price: 179,
+      },
+      {
+        id: "smernica-obeh",
+        group: "Smernica",
+        title: "Smernica o obehu účt. dokladov, majetku a FK",
+        price: 179,
+      },
+      {
+        id: "smernica-inventarizacia",
+        group: "Smernica",
+        title: "Smernica o inventarizácii + Odpisový plán",
+        price: 179,
+      },
+      {
+        id: "smernica-whistleblowing",
+        group: "Smernica",
+        title: "Smernica o sťažnostiach a Whistleblowingu",
+        price: 179,
+      },
+    ],
   },
   {
-    id: "vzn-trhovy-poriadok",
-    group: "VZN",
-    title: "VZN o trhovom poriadku a podmienkach predaja na trhových miestach",
+    price: 249,
+    categoryLabel: "Kategória po 249 €",
+    items: [
+      {
+        id: "smernica-registratura",
+        group: "Poriadok",
+        title: "Registratúrny poriadok a registratúrny plán obce",
+        price: 249,
+      },
+      {
+        id: "smernica-vo-50k",
+        group: "Smernica",
+        title: "Smernica o verejnom obstarávaní (limit 50 000 €)",
+        price: 249,
+      },
+    ],
   },
   {
-    id: "vzn-cistota-prevadzka",
-    group: "VZN",
-    title: "VZN o udržiavaní čistoty, ochrane verejnej zelene a pravidlách času predaja",
+    price: 399,
+    categoryLabel: "Kategória po 399 €",
+    items: [
+      {
+        id: "plan-povodnovy",
+        group: "Plán",
+        title: "Povodňový plán záchranných prác obce",
+        price: 399,
+      },
+    ],
   },
   {
-    id: "vzn-byty",
-    group: "VZN",
-    title: "VZN o podmienkach prideľovania nájomných bytov (ŠFRB a obecné byty)",
+    price: 499,
+    categoryLabel: "Kategória po 499 €",
+    items: [
+      {
+        id: "plan-komunitny-socialny",
+        group: "Plán",
+        title: "Komunitný plán sociálnych služieb obce",
+        price: 499,
+      },
+    ],
   },
   {
-    id: "vzn-pohrebisko",
-    group: "VZN",
-    title: "VZN – Prevádzkový poriadok pohrebiska (cintorína) a cenník hrobových miest",
-  },
-  {
-    id: "smernica-poziarny-poriadok",
-    group: "VZN",
-    title: "VZN – Požiarny poriadok obce (ochrana pred požiarmi)",
-  },
-  // Základné obecné normy a plány
-  {
-    id: "predpis-zasady-majetok",
-    group: "Norma / Plán",
-    title: "Zásady hospodárenia a nakladania s majetkom obce (zákon č. 138/1991 Zb.)",
-  },
-  {
-    id: "predpis-statut-rokovaci",
-    group: "Norma / Plán",
-    title: "Štatút obce a Rokovací poriadok obecného zastupiteľstva",
-  },
-  {
-    id: "plan-komunitny-socialny",
-    group: "Norma / Plán",
-    title: "Komunitný plán sociálnych služieb obce (KPSS)",
-  },
-  {
-    id: "plan-povodnovy",
-    group: "Norma / Plán",
-    title: "Povodňový plán záchranných prác obce",
-  },
-  // Interné a účtovné smernice
-  {
-    id: "smernica-vo-119",
-    group: "Smernica",
-    title: "Smernica o zadávaní zákaziek malého rozsahu do 50 000 € bez DPH (§ 1 ods. 14 ZVO)",
-  },
-  {
-    id: "smernica-zfk",
-    group: "Smernica",
-    title: "Smernica o vykonávaní základnej finančnej kontroly – ZFK (§ 7)",
-  },
-  {
-    id: "smernica-uctovnictvo",
-    group: "Smernica",
-    title: "Smernica o vedení účtovníctva a účtovnom rozvrhu obce",
-  },
-  {
-    id: "smernica-obeh",
-    group: "Smernica",
-    title: "Smernica o obehu účtovných dokladov, evidencii majetku a finančnej kontrole",
-  },
-  {
-    id: "smernica-inventarizacia",
-    group: "Smernica",
-    title: "Smernica o inventarizácii majetku a záväzkov + Odpisový plán",
-  },
-  {
-    id: "smernica-registratura",
-    group: "Smernica",
-    title: "Registratúrny poriadok a rámcový registratúrny plán obce",
-  },
-  {
-    id: "smernica-personalistika",
-    group: "Smernica",
-    title: "Organizačný poriadok, Pracovný poriadok a Zásady odmeňovania",
-  },
-  {
-    id: "smernica-whistleblowing",
-    group: "Smernica",
-    title: "Smernica o vybavovaní sťažností a oznamovaní protispoločenskej činnosti (Whistleblowing)",
-  },
-  {
-    id: "smernica-gdpr",
-    group: "Smernica",
-    title: "Bezpečnostná smernica ochrany osobných údajov (GDPR) a určenie DPO",
+    price: 799,
+    categoryLabel: "Kategória po 799 €",
+    items: [
+      {
+        id: "plan-phsr",
+        group: "Plán",
+        title: "Program hospodárskeho rozvoja a sociálneho rozvoja obce (PHSR / PRO)",
+        price: 799,
+      },
+    ],
   },
 ];
+
+const ALL_PRICED_DOCUMENTS: PricedDocumentItem[] = PRICED_DOCUMENT_TIERS.flatMap(
+  (tier) => tier.items
+);
 
 const SERVICE_CATALOG: ServiceItem[] = [
   {
     id: "gdpr-ai-diagnostika",
     pillar: "gov",
-    title: "GDPR AI Diagnostika webového sídla a zverejnených dokumentov",
+    title: "GDPR AI Diagnostika webu a zverejnených dokumentov",
     subtitle:
       "Hĺbkové prehľadanie webu a PDF príloh. Garancia: ak sa nenájde žiadny incident, neplatíte!",
     price: 30,
@@ -144,55 +206,57 @@ const SERVICE_CATALOG: ServiceItem[] = [
     ],
   },
   {
-    id: "smernica-vo-50k",
+    id: "ai-diagnostika-obce",
     pillar: "gov",
-    title: "Aktualizácia Smernice o verejnom obstarávaní (limit 50 000 €)",
+    title: "AI Diagnostika webu, zverejnených povinných dokumentov",
     subtitle:
-      "Zosúladenie s platnou novelou ZVO (§ 1 ods. 14) + kontrolný list finančnej kontroly",
-    price: 249,
+      "Kompletná kontrola verejne zverejnených VZN, povinných plánov, smerníc a zverejňovacích povinností obce",
+    price: 50,
     deliverables: [
-      "Nová Smernica o zadávaní zákaziek malého rozsahu do 50 000 € bez DPH",
-      "Vzory objednávok, výziev na prieskum trhu a zápisníc z vyhodnotenia",
-      "Krycí list základnej finančnej kontroly podľa § 7 zákona č. 357/2015 Z. z.",
+      "Kontrola verejne zverejnených VZN, povinných strategických plánov (PHSR, KPSS, Povodňový plán) a smerníc",
+      "Preverenie aktuálnosti Smernice o verejnom obstarávaní (limit 50 000 € bez DPH) a zákonných náležitostí",
+      "Prehľadný výstupný report s konkrétnymi odporúčaniami na doplnenie alebo aktualizáciu dokumentov",
     ],
   },
   {
-    id: "balik-vzn-ucto",
+    id: "dokumenty-na-mieru",
     pillar: "gov",
-    title: "Tvorba a aktualizácia VZN a interných smerníc na mieru",
+    title: "Tvorba a aktualizácia VZN, smerníc a povinných plánov na mieru",
     subtitle:
-      "Garancia súladu so zákonom, rozpočtovou klasifikáciou a metodikou prokuratúry • cena 119 € za každý vybraný dokument (konečná cena)",
-    price: 119,
+      "Vyberte si presné dokumenty podľa cenových kategórií (99 € / 129 € / 179 € / 249 € / 399 € / 499 € / 799 €)",
+    price: 99,
     isPerDocumentSelector: true,
     deliverables: [
-      "Vypracovanie alebo aktualizácia presne tých VZN a interných smerníc, ktoré si označíte v zozname nižšie (119 € / dokument)",
-      "Každé VZN obsahuje aj dôvodovú správu pre poslancov, návrh uznesenia OZ a harmonogram vyvesenia na úradnej tabuli",
+      "Každý dokument je pripravený presne na mieru obce/mesta v súlade s platnou legislatívou (PDF + editovateľný Word DOCX)",
+      "Pri VZN vrátane dôvodovej správy a návrhu uznesenia OZ; pri smerniciach vrátane krycieho listu základnej finančnej kontroly",
     ],
   },
   {
-    id: "phsr-program-rozvoja",
+    id: "plan-revizii-majetku",
     pillar: "gov",
-    title: "Program hospodárskeho rozvoja a sociálneho rozvoja obce (PHSR / PRO)",
+    title: "Vypracovanie plánu povinných revízií a kontrol majetku obce",
     subtitle:
-      "Povinný strategický dokument pre eurofondy a dotácie (§ 8 zákona č. 539/2008 Z. z.) za bezkonkurenčnú cenu",
-    price: 790,
+      "Zmapovanie obecného majetku a zostavenie prehľadného harmonogramu zákonných revízií a kontrol",
+    price: 0,
+    isCustomQuote: true,
     deliverables: [
-      "Kompletná analytická, strategická (SWOT), programová, realizačná a finančná časť na obdobie 5 – 7 rokov",
-      "Súlad so zákonom č. 539/2008 Z. z. a metodikou MIRRI SR pre čerpanie Programu Slovensko, Envirofondu a ŠFRB",
-      "Návrh uznesenia OZ + presný postup pre zisťovacie konanie SEA (zákon č. 24/2006 Z. z.) vo formátoch PDF aj DOCX",
+      "Zmapovanie obecných budov a zariadení (KD, škola, MŠ, požiarna zbrojnica, nájomné byty, ihriská)",
+      "Určenie všetkých povinných revízií, periodických kontrol a ich zákonných lehôt",
+      "Prehľadný individuálny plán revízií a kontrol pripravený pre každodennú správu obce",
     ],
   },
   {
-    id: "najomne-byty-sfrb",
-    pillar: "gov",
-    title: "Kompletný systém pre Obecné nájomné byty (ŠFRB & bežné byty)",
+    id: "strazca-terminov-revizii",
+    pillar: "digital",
+    title: "Strážca termínov povinných revízií a kontrol podľa plánu",
     subtitle:
-      "VZN o prideľovaní bytov (zákon č. 443/2010 Z. z.), domový poriadok a automatizované vyúčtovania",
-    price: 790,
+      "Priebežné sledovanie lehôt a včasné upozornenia pred vypršaním povinných revízií a kontrol",
+    price: 50,
+    isMonthly: true,
     deliverables: [
-      "VZN o podmienkach prideľovania nájomných bytov (100 % súlad so ŠFRB a zákonom č. 443/2010 Z. z.)",
-      "Domový poriadok, nepriestrelné nájomné zmluvy a evidencia finančnej zábezpeky",
-      "Automatizovaný model na ročné vyúčtovanie nákladov za služby spojené s užívaním bytu a sledovanie neplatičov",
+      "Digitálna evidencia a priebežné stráženie termínov všetkých revízií a kontrol podľa plánu obce",
+      "Včasné upozornenia pred koncom platnosti revízií a odporúčanie ďalšieho postupu",
+      "Pokoj pre starostu a úrad – žiadny zmeškaný termín pri kontrole",
     ],
   },
   {
@@ -209,21 +273,6 @@ const SERVICE_CATALOG: ServiceItem[] = [
       "Zaškolenie pracovníkov obecného úradu na bezpečné používanie AI v praxi (úspora 10+ hodín týždenne)",
     ],
   },
-  {
-    id: "grafika-noviny-it",
-    pillar: "digital",
-    title:
-      "Mesačný paušál: Grafika, IT podpora & Digitálny strážca lehôt",
-    subtitle:
-      "Max. 5 hodín práce mesačne v cene paušálu, následne sadzba +30 € / hodina",
-    price: 149,
-    isMonthly: true,
-    deliverables: [
-      "Digitálny strážca lehôt a revízií: zmapovanie majetku (KD, škola, MŠ, požiarna zbrojnica, ihriská), harmonogram revízií a zabezpečenie technikov",
-      "Tvorba plagátov, obecných oznamov a grafiky na sociálne siete + IT podpora pre obecný úrad",
-      "V cene 5 hodín práce mesačne (následne +30 €/hod. podľa reálneho čerpania)",
-    ],
-  },
 ];
 
 export default function FestivoHomePage() {
@@ -232,11 +281,10 @@ export default function FestivoHomePage() {
 
   // Interactive Calculator State
   const [selectedServiceIds, setSelectedServiceIds] = useState<string[]>([
-    "smernica-vo-50k",
+    "ai-diagnostika-obce",
   ]);
   const [selectedDocIds, setSelectedDocIds] = useState<string[]>([
-    "vzn-odpady",
-    "smernica-zfk",
+    "smernica-vo-50k",
   ]);
 
   // Lead Form State
@@ -292,11 +340,17 @@ export default function FestivoHomePage() {
   };
 
   // Calculate Service Total
-  const customDocsTotal = selectedDocIds.length * VZN_SMERNICA_UNIT_PRICE;
+  const customDocsTotal = ALL_PRICED_DOCUMENTS.filter((d) =>
+    selectedDocIds.includes(d.id)
+  ).reduce((sum, d) => sum + d.price, 0);
 
   const oneTimeTotal =
     SERVICE_CATALOG.filter(
-      (s) => selectedServiceIds.includes(s.id) && !s.isMonthly && !s.isPerDocumentSelector
+      (s) =>
+        selectedServiceIds.includes(s.id) &&
+        !s.isMonthly &&
+        !s.isPerDocumentSelector &&
+        !s.isCustomQuote
     ).reduce((sum, s) => sum + s.price, 0) + customDocsTotal;
 
   const monthlyTotal = SERVICE_CATALOG.filter(
@@ -313,16 +367,16 @@ export default function FestivoHomePage() {
       (s) => selectedServiceIds.includes(s.id) && !s.isPerDocumentSelector
     ).map((s) =>
       s.isCustomQuote
-        ? `${s.title} (kalkulácia podľa náročnosti a požiadaviek na mieru)`
+        ? `${s.title} (kalkulácia na mieru)`
         : `${s.title} (${s.price} €${s.isMonthly ? "/mes." : ""})`
     );
 
     if (selectedDocIds.length > 0) {
-      const docTitles = VZN_SMERNICE_ITEMS.filter((d) => selectedDocIds.includes(d.id)).map(
-        (d) => `  • ${d.title} (${VZN_SMERNICA_UNIT_PRICE} €)`
+      const docTitles = ALL_PRICED_DOCUMENTS.filter((d) => selectedDocIds.includes(d.id)).map(
+        (d) => `  • ${d.title} (${d.price} €)`
       );
       names.push(
-        `VZN a interné smernice na mieru (${selectedDocIds.length} × ${VZN_SMERNICA_UNIT_PRICE} € = ${customDocsTotal} €):\n${docTitles.join(
+        `VZN, smernice a plány na mieru (${selectedDocIds.length} ks = ${customDocsTotal} €):\n${docTitles.join(
           "\n"
         )}`
       );
@@ -330,8 +384,8 @@ export default function FestivoHomePage() {
 
     setNotes(
       `Vybraná konfigurácia služieb:\n- ${names.join("\n- ")}\nCelkom jednorazovo: ${oneTimeTotal} € (konečná cena)${
-        monthlyTotal > 0 ? ` + ${monthlyTotal} €/mes. paušál` : ""
-      }`
+        monthlyTotal > 0 ? ` + ${monthlyTotal} €/mes. (Strážca termínov revízií)` : ""
+      }${hasCustomQuoteSelected ? " + položky na mieru" : ""}`
     );
     const el = document.getElementById("ai-audit-form");
     if (el) el.scrollIntoView({ behavior: "smooth" });
@@ -536,7 +590,7 @@ export default function FestivoHomePage() {
               <h1 className="text-3xl sm:text-5xl lg:text-[52px] font-extrabold tracking-tight leading-[1.12]">
                 Moderná obec bez byrokracie.{" "}
                 <span className="text-transparent bg-clip-text bg-gradient-to-r from-teal-300 via-cyan-300 to-amber-300">
-                  Od VZN, bytov a účtovných smerníc až po PHSR a IT podporu.
+                  Od VZN, smerníc a PHSR až po strážcu revízií a AI automatizácie.
                 </span>
               </h1>
               <p className="text-lg text-slate-300 leading-relaxed max-w-2xl">
@@ -629,14 +683,14 @@ export default function FestivoHomePage() {
                   </div>
 
                   <div className="p-3.5 rounded-2xl bg-slate-800/70 border border-slate-700/70 flex items-start gap-3.5">
-                    <span className="text-xl mt-0.5">💻</span>
+                    <span className="text-xl mt-0.5">🛠️</span>
                     <div>
                       <div className="font-bold text-white">
-                        2. Grafika, Softvér, Strážca lehôt &amp; IT podpora
+                        2. Plán revízií, Strážca termínov &amp; AI automatizácie
                       </div>
                       <p className="text-xs text-slate-300 mt-1">
-                        Grafické plagáty a vizuály, softvérové nástroje, Digitálny strážca lehôt a
-                        revízií majetku a spoľahlivá IT podpora.
+                        Vypracovanie plánu povinných revízií majetku, priebežné stráženie termínov
+                        (50 €/mes.) a nasadenie AI automatizácií do praxe úradu.
                       </p>
                     </div>
                   </div>
@@ -682,9 +736,9 @@ export default function FestivoHomePage() {
             </h2>
             <p className="text-slate-600 mt-3 text-base leading-relaxed">
               Bežný programátor netuší, čo je rozpočtová klasifikácia, ŠFRB alebo základná finančná
-              kontrola. Bežný právny portál vám zas nenaprogramuje AI automatizáciu ani nezabezpečí
-              IT podporu. V <strong>Festivo.sk</strong> spájame roky reálnej praxe zo samosprávy s
-              najmodernejšími AI agentmi.
+              kontrola. Bežný právny portál vám zas nenaprogramuje AI automatizáciu ani nepostráži
+              termíny povinných revízií. V <strong>Festivo.sk</strong> spájame roky reálnej praxe zo
+              samosprávy s najmodernejšími AI agentmi.
             </p>
           </div>
 
@@ -802,20 +856,20 @@ export default function FestivoHomePage() {
                         </div>
                         <div className="text-right shrink-0">
                           <div className="text-lg font-extrabold text-slate-900">
-                            {hasSelectedDocs ? `${customDocsTotal} €` : `${VZN_SMERNICA_UNIT_PRICE} € / ks`}
+                            {hasSelectedDocs ? `${customDocsTotal} €` : "od 99 € / ks"}
                           </div>
                           <div className="text-[11px] text-slate-500">
                             {hasSelectedDocs
-                              ? `${selectedDocIds.length} × ${VZN_SMERNICA_UNIT_PRICE} € • konečná cena`
+                              ? `${selectedDocIds.length} dok. • konečná cena`
                               : "vyberte dokumenty nižšie"}
                           </div>
                         </div>
                       </div>
 
-                      <div className="mt-4 pt-3 border-t border-slate-200/80 space-y-2">
+                      <div className="mt-4 pt-3 border-t border-slate-200/80 space-y-3">
                         <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
                           <span className="font-bold text-slate-700">
-                            Zaškrtnite VZN, normy a smernice na vypracovanie ({selectedDocIds.length} vybraných):
+                            Zaškrtnite VZN, smernice a plány na vypracovanie ({selectedDocIds.length} vybraných):
                           </span>
                           {hasSelectedDocs && (
                             <button
@@ -828,36 +882,55 @@ export default function FestivoHomePage() {
                           )}
                         </div>
 
-                        <div className="space-y-1.5">
-                          {VZN_SMERNICE_ITEMS.map((doc) => {
-                            const docChecked = selectedDocIds.includes(doc.id);
-                            return (
-                              <label
-                                key={doc.id}
-                                className={`flex items-center justify-between gap-3 px-3.5 py-2.5 rounded-xl border text-xs cursor-pointer transition ${
-                                  docChecked
-                                    ? "bg-white border-teal-600 text-slate-900 font-semibold shadow-2xs"
-                                    : "bg-white/70 border-slate-200 text-slate-700 hover:border-slate-300"
-                                }`}
-                              >
-                                <div className="flex items-center gap-2.5">
-                                  <input
-                                    type="checkbox"
-                                    checked={docChecked}
-                                    onChange={() => toggleDocItem(doc.id)}
-                                    className="w-4 h-4 accent-teal-600 rounded cursor-pointer shrink-0"
-                                  />
-                                  <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 text-[10px] font-bold shrink-0">
-                                    {doc.group}
-                                  </span>
-                                  <span>{doc.title}</span>
-                                </div>
-                                <span className="font-extrabold text-teal-800 shrink-0">
-                                  {VZN_SMERNICA_UNIT_PRICE} €
+                        <div className="space-y-4">
+                          {PRICED_DOCUMENT_TIERS.map((tier) => (
+                            <div key={tier.price} className="space-y-1.5">
+                              <div className="flex items-center justify-between px-1">
+                                <span className="text-xs font-extrabold uppercase tracking-wider text-teal-800">
+                                  {tier.categoryLabel}
                                 </span>
-                              </label>
-                            );
-                          })}
+                                <span className="text-xs font-bold text-slate-500">
+                                  {tier.items.length}{" "}
+                                  {tier.items.length === 1
+                                    ? "dokument"
+                                    : tier.items.length <= 4
+                                    ? "dokumenty"
+                                    : "dokumentov"}
+                                </span>
+                              </div>
+                              <div className="space-y-1.5">
+                                {tier.items.map((doc) => {
+                                  const docChecked = selectedDocIds.includes(doc.id);
+                                  return (
+                                    <label
+                                      key={doc.id}
+                                      className={`flex items-center justify-between gap-3 px-3.5 py-2.5 rounded-xl border text-xs cursor-pointer transition ${
+                                        docChecked
+                                          ? "bg-white border-teal-600 text-slate-900 font-semibold shadow-2xs"
+                                          : "bg-white/70 border-slate-200 text-slate-700 hover:border-slate-300"
+                                      }`}
+                                    >
+                                      <div className="flex items-center gap-2.5">
+                                        <input
+                                          type="checkbox"
+                                          checked={docChecked}
+                                          onChange={() => toggleDocItem(doc.id)}
+                                          className="w-4 h-4 accent-teal-600 rounded cursor-pointer shrink-0"
+                                        />
+                                        <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 text-[10px] font-bold shrink-0">
+                                          {doc.group}
+                                        </span>
+                                        <span>{doc.title}</span>
+                                      </div>
+                                      <span className="font-extrabold text-teal-800 shrink-0">
+                                        {doc.price} €
+                                      </span>
+                                    </label>
+                                  );
+                                })}
+                              </div>
+                            </div>
+                          ))}
                         </div>
                       </div>
                     </div>
@@ -947,7 +1020,9 @@ export default function FestivoHomePage() {
                   </div>
                   {monthlyTotal > 0 && (
                     <div className="flex justify-between items-baseline">
-                      <span className="text-sm text-slate-300">Mesačný paušál (do 5h):</span>
+                      <span className="text-sm text-slate-300">
+                        Mesačná služba (Strážca revízií):
+                      </span>
                       <span className="text-lg font-bold text-teal-400">
                         {monthlyTotal} € / mes.
                       </span>
@@ -955,7 +1030,7 @@ export default function FestivoHomePage() {
                   )}
                   {hasCustomQuoteSelected && (
                     <div className="text-xs font-semibold text-amber-300">
-                      + individuálna kalkulácia (AI automatizácie na mieru)
+                      + individuálna kalkulácia na mieru (podľa vybraných služieb)
                     </div>
                   )}
                   <div className="text-[11px] text-slate-400">
