@@ -33,6 +33,7 @@ export interface MunicipalCrawlResult {
   reachable: boolean;
   pages: DiscoveredPage[];
   documents: DiscoveredDocumentLink[];
+  remainingQueue?: { url: string; priority: number }[];
 }
 
 export function decodeHtmlEntities(str: string): string {
@@ -50,14 +51,63 @@ export function stripWww(hostname: string): string {
   return hostname.toLowerCase().replace(/^www\./, "");
 }
 
+const TRACKING_QUERY_PARAMS = new Set([
+  "fbclid",
+  "gclid",
+  "yclid",
+  "mc_cid",
+  "mc_eid",
+]);
+
 /**
- * Odolný SSRF-safe HTTP/HTTPS fetcher, ktorý zvláda presmerovania, kompresiu aj neúplné SSL reťazce obecných webov
+ * Kanonizácia URL: odstráni fragment, tracking parametre a zjednotí koncovú lomku.
+ */
+export function canonicalizeUrl(rawUrl: string): string {
+  const withoutHash = rawUrl.split("#")[0].trim();
+  if (!withoutHash) return "";
+  try {
+    const parsed = new URL(withoutHash);
+    const toDelete: string[] = [];
+    parsed.searchParams.forEach((_val, key) => {
+      const lowerKey = key.toLowerCase();
+      if (lowerKey.startsWith("utm_") || TRACKING_QUERY_PARAMS.has(lowerKey)) {
+        toDelete.push(key);
+      }
+    });
+    for (const k of toDelete) {
+      parsed.searchParams.delete(k);
+    }
+    if (parsed.pathname.length > 1 && parsed.pathname.endsWith("/")) {
+      parsed.pathname = parsed.pathname.replace(/\/+$/, "");
+      if (!parsed.pathname) parsed.pathname = "/";
+    }
+    return parsed.href;
+  } catch {
+    return withoutHash;
+  }
+}
+
+/**
+ * Zjednotí protokol a hostname podľa kanonickej root URL obce, ak ide o rovnakú doménu.
+ */
+function alignWithCanonicalRoot(resolved: URL, rootParsed: URL, rootBaseDomain: string): URL {
+  if (stripWww(resolved.hostname) === rootBaseDomain) {
+    resolved.protocol = rootParsed.protocol;
+    resolved.hostname = rootParsed.hostname;
+  }
+  return resolved;
+}
+
+/**
+ * Odolný SSRF-safe HTTP/HTTPS fetcher, ktorý zvláda presmerovania, kompresiu (gzip/deflate/br),
+ * neúplné SSL reťazce obecných webov aj krátke zopakovanie pri 429/502/503/504 alebo timeoute.
  */
 export function smartHttpGet(
   rawUrl: string,
   timeoutMs = 7500,
   maxBytes = 8 * 1024 * 1024,
-  redirectsLeft = 6
+  redirectsLeft = 6,
+  retries = 1
 ): Promise<FetchedResource | null> {
   return new Promise((resolve) => {
     if (redirectsLeft <= 0) return resolve(null);
@@ -73,6 +123,24 @@ export function smartHttpGet(
       return resolve(null);
     }
 
+    let settled = false;
+    const retryOrNull = () => {
+      if (settled) return;
+      settled = true;
+      if (retries > 0) {
+        setTimeout(() => {
+          resolve(smartHttpGet(targetUrl, timeoutMs, maxBytes, redirectsLeft, retries - 1));
+        }, 350);
+      } else {
+        resolve(null);
+      }
+    };
+    const finish = (val: FetchedResource | null) => {
+      if (settled) return;
+      settled = true;
+      resolve(val);
+    };
+
     const lib = parsed.protocol === "https:" ? https : http;
     const req = lib.get(
       targetUrl,
@@ -83,7 +151,7 @@ export function smartHttpGet(
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
           Accept: "text/html,application/xhtml+xml,application/xml;q=0.9,application/pdf,*/*;q=0.8",
           "Accept-Language": "sk-SK,sk;q=0.9,cs;q=0.8,en;q=0.6",
-          "Accept-Encoding": "gzip, deflate",
+          "Accept-Encoding": "gzip, deflate, br",
         },
         timeout: timeoutMs,
       },
@@ -93,16 +161,23 @@ export function smartHttpGet(
           res.resume();
           try {
             const nextHref = new URL(decodeHtmlEntities(res.headers.location), targetUrl).href;
-            resolve(smartHttpGet(nextHref, timeoutMs, maxBytes, redirectsLeft - 1));
+            settled = true;
+            resolve(smartHttpGet(nextHref, timeoutMs, maxBytes, redirectsLeft - 1, retries));
           } catch {
-            resolve(null);
+            finish(null);
           }
+          return;
+        }
+
+        if (status === 429 || status === 502 || status === 503 || status === 504) {
+          res.resume();
+          retryOrNull();
           return;
         }
 
         if (status < 200 || status >= 400) {
           res.resume();
-          resolve(null);
+          finish(null);
           return;
         }
 
@@ -115,7 +190,7 @@ export function smartHttpGet(
           if (total > maxBytes) {
             aborted = true;
             req.destroy();
-            resolve(null);
+            finish(null);
             return;
           }
           chunks.push(chunk);
@@ -126,7 +201,9 @@ export function smartHttpGet(
           let buf: Buffer = Buffer.concat(chunks);
           const enc = (res.headers["content-encoding"] || "").toLowerCase();
           try {
-            if (enc.includes("gzip")) {
+            if (enc.includes("br")) {
+              buf = Buffer.from(zlib.brotliDecompressSync(buf));
+            } else if (enc.includes("gzip")) {
               buf = Buffer.from(zlib.gunzipSync(buf));
             } else if (enc.includes("deflate")) {
               buf = Buffer.from(zlib.inflateSync(buf));
@@ -135,7 +212,7 @@ export function smartHttpGet(
             // keep raw buffer if decompression fails
           }
 
-          resolve({
+          finish({
             finalUrl: targetUrl,
             status,
             contentType: String(res.headers["content-type"] || ""),
@@ -144,14 +221,14 @@ export function smartHttpGet(
           });
         });
 
-        res.on("error", () => resolve(null));
+        res.on("error", () => retryOrNull());
       }
     );
 
-    req.on("error", () => resolve(null));
+    req.on("error", () => retryOrNull());
     req.on("timeout", () => {
       req.destroy();
-      resolve(null);
+      retryOrNull();
     });
   });
 }
@@ -272,10 +349,16 @@ function scoreSubpagePriority(
   anchorText: string,
   focusMode: "legal" | "contacts" = "legal"
 ): number {
+  const urlLower = urlStr.toLowerCase();
   const s = `${urlStr} ${anchorText}`.toLowerCase();
 
-  // Ignorovať cudzie jazykové mutácie, galérie fotiek, kalendáre akcií a tlačové verzie
-  if (/(\/en\/|\/de\/|\/hu\/|fotogaleri|galeria|kalendar|print=1|format=feed|rss=)/i.test(s)) {
+  // Ignorovať cudzie jazykové mutácie, prepínače jazykov, galérie fotiek, vyhľadávanie, ankety, smútočné oznamy, filtračné pasce externých registrov a technické endpointy
+  if (
+    /(\/settings\/language\/|\/en\/|\/de\/|\/hu\/|\/pl\/|\/fr\/|\/es\/|\/ru\/|\/it\/|\/uk\/|\/zh-|lang=en|lang=de|lang=hu|fotogaleri|galeria|kalendar|print=1|format=feed|rss=|\/rss|\/feed\/|\/vyhladavanie|\/search|\/ankety|smutocne-oznamy|prehlasenie-o-cookies|\/cookies|\/podujatia|kalendar-podujati|\/login|\/prihlasenie|\/registracia|\/wp-json\/|\/wp-login|potvrdenie_tlac\.php|[?&](?:orderby|sorting|rowsperpage_filter|prfilter|dodfilter|objfilter|cislofilter|mesiac_filter|rok_filter)=|&pg=[^&]*&pg=)/i.test(
+      urlLower
+    ) ||
+    /(fotogaleri|galeria|kalendar podujati|print=1|format=feed)/i.test(anchorText.toLowerCase())
+  ) {
     return -10;
   }
 
@@ -296,19 +379,88 @@ function scoreSubpagePriority(
     return cScore;
   }
 
-  let score = 1;
-  if (/(vzn|nariaden|smernic|zasad|poriad|statut|štatút)/i.test(s)) score += 30;
-  if (/(povinne-zverejnovanie|uradna-tabula|úradná tabuľa|zmluv|faktur|objednav)/i.test(s)) score += 28;
-  if (/(zapisnic|zápisnic|uznesen|zastupitel)/i.test(s)) score += 26;
-  if (/(obstaravan|dokument|tlaciv|žiados|ziados)/i.test(s)) score += 24;
-  if (/(gdpr|osobnyudaj|osobn[eé]\s*[uú]daje|ochrana\s*osobn|zodpovedn[aá]\s*osoba)/i.test(s)) score += 25;
-  if (/(samosprava|obecny-urad|obecný úrad|urad|kontrolor|kontrolór|rozpocet|rozpočet)/i.test(s)) score += 18;
-  if (/(byty|nájom|najom|pohrebisk|cintorin|cintorín|odpad|zberny|povodn|civilna|socialn)/i.test(s)) score += 20;
-  if (/(seniori|slabozrak|pristupnost|prístupnosť|mapa-webu|mapa-stranok)/i.test(s)) score += 15;
+  // Zistenie čísla stránkovania (napr. /zverejnovanie/1312/zmluvy/2 alebo ?page=3)
+  let pageNum = 1;
+  const queryPageMatch = urlLower.match(/[?&](?:page|p|strana)=(\d+)/);
+  const pathPageMatch = urlLower.match(/\/(?:zverejnovanie|novinky)\/\d+\/[^/?#]+\/(\d+)(?:$|\?)/);
+  if (queryPageMatch) {
+    pageNum = parseInt(queryPageMatch[1], 10);
+  } else if (pathPageMatch) {
+    pageNum = parseInt(pathPageMatch[1], 10);
+  }
 
-  // Mierne nižšia priorita pre jednotlivé detailné podstránky zmlúv oproti hlavným sekciám, aby sme najprv prešli všetky hlavné sekcie
-  if (/zml\d{4}-|\.html\?kshow=/i.test(urlStr)) {
-    score = 12;
+  const isDetailZver = /\/zverejnovanie\/detail\//i.test(urlLower);
+  const isDetailNovinka = /\/novinka\//i.test(urlLower);
+  const isLegacyDetail = /zml\d{4}-|\.html\?kshow=/i.test(urlLower);
+  const isNumberedHtmlDetail = /-\d+\.html(?:$|\?)/i.test(urlLower);
+
+  // 2-úrovňové detailové stránky (obsahujú PDF prílohy)
+  if (isDetailZver) {
+    if (/(zmluv|najom|nájom|kupn|kúpn|darovac|vzn|uznesen|zapisnic|zápisnic|predaj|prenajom|prenájom)/i.test(s)) {
+      return 62;
+    }
+    return 48;
+  }
+
+  if (isDetailNovinka) {
+    if (/(zapisnic|zápisnic|uznesen)/i.test(s) && !/(pozvanka|pozvánka)/i.test(s)) {
+      return 62;
+    }
+    if (/(zapisnic|zápisnic|uznesen|vzn|nariaden|zmluv|najom|nájom|zamer|zámer|prevod|dlzn|dlžn|rozpocet|rozpočet|kontrol)/i.test(s)) {
+      if (/(pozvanka|pozvánka)/i.test(s) && !/(zapisnic|zápisnic|uznesen)/i.test(s)) {
+        return 18;
+      }
+      return 52;
+    }
+    if (/(pozvanka|pozvánka)/i.test(s)) {
+      return 18;
+    }
+    return 8;
+  }
+
+  if (isLegacyDetail) {
+    return 12;
+  }
+
+  // Galileo / WEBYGROUP detailové .html stránky s číselným ID (neobsahujú zoznam hubu)
+  if (isNumberedHtmlDetail) {
+    if (/(zmluv|najom|nájom|kupn|kúpn|zapisnic|zápisnic|uznesen|vzn)/i.test(s)) {
+      return 48;
+    }
+    return 32;
+  }
+
+  // Stránkovanie hlavných zoznamov (napr. /zverejnovanie/1312/zmluvy/2..5)
+  if (pageNum > 1) {
+    if (pageNum <= 5) {
+      return 44;
+    }
+    return 10;
+  }
+
+  // Hlavné zoznamy a sekcie (Hubs) — najvyššia priorita
+  let score = 1;
+
+  if (
+    /(^|\/)(?:zverejnovanie|povinne-zverejnovanie|uradna-tabula)(?:\/|$)/i.test(urlLower) ||
+    /\/\d+\/zverejnovanie(?:\/|$)/i.test(urlLower) ||
+    /\/novinky\/\d+\/(?:zapisnic|uradna-tabula|vzn)/i.test(urlLower)
+  ) {
+    score = Math.max(score, 95);
+  }
+
+  if (/(ochrana-osobnych-udajov|gdpr|osobnyudaj|osobn[eé]\s*[uú]daje|ochrana\s*osobn|zodpovedn[aá]\s*osoba)/i.test(s)) {
+    score = Math.max(score, 90);
+  }
+
+  if (/(zmluv|faktur|objednav|vzn|nariaden|zapisnic|zápisnic|uznesen|phsr|program-hospodarskeho|rozpocet|rozpočet)/i.test(s)) {
+    score = Math.max(score, 75);
+  } else if (/(smernic|zasad|poriad|statut|štatút|zastupitel|kontrolor|kontrolór)/i.test(s)) {
+    score = Math.max(score, 62);
+  } else if (/(obstaravan|dokument|tlaciv|žiados|ziados|predaj|prenajom|prenájom|majetk)/i.test(s)) {
+    score = Math.max(score, 52);
+  } else if (/(samosprava|obecny-urad|obecný úrad|urad|byty|nájom|najom|pohrebisk|cintorin|cintorín|odpad|zberny|povodn|civilna|socialn|seniori|slabozrak|pristupnost|prístupnosť|mapa-webu|mapa-stranok)/i.test(s)) {
+    score = Math.max(score, 32);
   }
 
   return score;
@@ -321,6 +473,11 @@ function isAllowedEcosystemHost(candidateHost: string, rootBaseDomain: string): 
   }
   // Povolené oficiálne externé moduly samosprávy priamo nalinkované z webu obce
   if (
+    cleanCandidate === "moderneobce.sk" ||
+    cleanCandidate.endsWith(".moderneobce.sk") ||
+    cleanCandidate.endsWith(".webyportal.sk") ||
+    cleanCandidate.endsWith(".galileo.sk") ||
+    cleanCandidate.endsWith(".obecneweb.sk") ||
     cleanCandidate.endsWith(".samospravaonline.sk") ||
     cleanCandidate.endsWith(".egov.sk") ||
     cleanCandidate.endsWith(".digitalnemesto.sk") ||
@@ -331,8 +488,12 @@ function isAllowedEcosystemHost(candidateHost: string, rootBaseDomain: string): 
   return false;
 }
 
+function isLikelyDuplicateHtml(a: string, b: string): boolean {
+  return Math.abs(a.length - b.length) < 300 && a.slice(0, 500) === b.slice(0, 500);
+}
+
 /**
- * Hĺbkovo prehľadá celé webové sídlo obce (vrátane podstránok, sitemapy, registrov a dokumentov)
+ * Hĺbkovo prehľadá celé webové sídlo obce (vrátane podstránok, robots.txt, sitemapy, registrov a dokumentov)
  */
 export async function crawlMunicipalWebsite(
   inputUrl: string,
@@ -341,17 +502,26 @@ export async function crawlMunicipalWebsite(
     maxDocs?: number;
     focusMode?: "legal" | "contacts";
     timeBudgetMs?: number;
+    concurrency?: number;
   }
 ): Promise<MunicipalCrawlResult> {
   const maxPages = options?.maxPages ?? 55;
   const maxDocs = options?.maxDocs ?? 500;
   const focusMode = options?.focusMode ?? "legal";
+  const concurrency = options?.concurrency ?? 5;
   const deadline = options?.timeBudgetMs ? Date.now() + options.timeBudgetMs : null;
 
   // Skúsime zadanú URL, prípadne s www. fallbackom
   const initialCheck = validatePublicTargetUrl(inputUrl);
   if (!initialCheck.valid) {
-    return { rootUrl: inputUrl, rootDomain: "", reachable: false, pages: [], documents: [] };
+    return {
+      rootUrl: inputUrl,
+      rootDomain: "",
+      reachable: false,
+      pages: [],
+      documents: [],
+      remainingQueue: [],
+    };
   }
 
   let homeRes = await smartHttpGet(initialCheck.normalizedUrl, 8000);
@@ -375,10 +545,11 @@ export async function crawlMunicipalWebsite(
       reachable: false,
       pages: [],
       documents: [],
+      remainingQueue: [],
     };
   }
 
-  const rootUrl = homeRes.finalUrl;
+  const rootUrl = canonicalizeUrl(homeRes.finalUrl);
   const rootParsed = new URL(rootUrl);
   const rootBaseDomain = stripWww(rootParsed.hostname);
 
@@ -388,8 +559,8 @@ export async function crawlMunicipalWebsite(
   const queue: { url: string; priority: number }[] = [];
 
   function enqueue(urlStr: string, priority: number) {
-    const clean = urlStr.split("#")[0];
-    if (visitedPages.has(clean)) return;
+    const clean = canonicalizeUrl(urlStr);
+    if (!clean || visitedPages.has(clean)) return;
     if (priority < 0) return;
     const existing = queue.find((q) => q.url === clean);
     if (existing) {
@@ -400,12 +571,13 @@ export async function crawlMunicipalWebsite(
   }
 
   function processHtmlPage(pageUrl: string, html: string) {
+    const canonicalPageUrl = canonicalizeUrl(pageUrl);
     const titleMatch = html.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
-    const title = titleMatch ? htmlToCleanText(titleMatch[1]).slice(0, 140) : pageUrl;
+    const title = titleMatch ? htmlToCleanText(titleMatch[1]).slice(0, 140) : canonicalPageUrl;
     const cleanText = htmlToCleanText(html);
 
     pages.push({
-      url: pageUrl,
+      url: canonicalPageUrl,
       title,
       html,
       text: cleanText,
@@ -429,13 +601,14 @@ export async function crawlMunicipalWebsite(
 
       let resolved: URL;
       try {
-        resolved = new URL(rawHref, pageUrl);
+        resolved = new URL(rawHref, canonicalPageUrl);
       } catch {
         continue;
       }
 
       if (resolved.protocol !== "http:" && resolved.protocol !== "https:") continue;
       if (!isAllowedEcosystemHost(resolved.hostname, rootBaseDomain)) continue;
+      alignWithCanonicalRoot(resolved, rootParsed, rootBaseDomain);
 
       const label = htmlToCleanText(m[2]).slice(0, 180);
       const ctxStart = Math.max(0, m.index - 140);
@@ -443,78 +616,188 @@ export async function crawlMunicipalWebsite(
       const contextText = htmlToCleanText(html.slice(ctxStart, ctxEnd)).slice(0, 260);
 
       if (isDocumentDownloadUrl(resolved, label)) {
-        if (!docMap.has(resolved.href) && docMap.size < maxDocs) {
-          const { date, year } = inferDocumentDate(label, resolved.href, contextText);
+        const canonicalDocUrl = canonicalizeUrl(resolved.href);
+        if (!docMap.has(canonicalDocUrl) && docMap.size < maxDocs) {
+          const { date, year } = inferDocumentDate(label, canonicalDocUrl, contextText);
           const effectiveLabel =
             label && !/^(stiahnuť|stiahnut|tu ku stiahnutiu|pdf|dokument|zobraziť|otvoriť)$/i.test(label)
               ? label
-              : contextText.slice(0, 120) || decodeURIComponent(resolved.pathname.split("/").pop() || "dokument.pdf");
+              : contextText.slice(0, 120) ||
+                decodeURIComponent(resolved.pathname.split("/").pop() || "dokument.pdf");
 
-          docMap.set(resolved.href, {
-            docUrl: resolved.href,
+          docMap.set(canonicalDocUrl, {
+            docUrl: canonicalDocUrl,
             label: effectiveLabel,
             contextText,
-            foundOnPage: pageUrl,
+            foundOnPage: canonicalPageUrl,
             inferredDate: date,
             inferredYear: year,
           });
         }
       } else {
         // Nechceme hĺbkovo crawlovať celé osobnyudaj.sk mimo konkrétnej nalinkovanej stránky obce
-        if (stripWww(resolved.hostname) === "osobnyudaj.sk" && pageUrl.includes("osobnyudaj.sk")) {
+        if (stripWww(resolved.hostname) === "osobnyudaj.sk" && canonicalPageUrl.includes("osobnyudaj.sk")) {
           continue;
         }
-        const prio = scoreSubpagePriority(resolved.href, `${label} ${contextText}`, focusMode);
-        enqueue(resolved.href, prio);
+        const canonicalSubUrl = canonicalizeUrl(resolved.href);
+        const prio = scoreSubpagePriority(canonicalSubUrl, `${label} ${contextText}`, focusMode);
+        enqueue(canonicalSubUrl, prio);
       }
     }
   }
 
   // Spracovanie úvodnej stránky
-  visitedPages.add(rootUrl.split("#")[0]);
+  visitedPages.add(rootUrl);
   const homeHtml = decodeHtmlBuffer(homeRes.buffer, homeRes.contentType);
   processHtmlPage(rootUrl, homeHtml);
 
-  // Pokus o načítanie /sitemap.xml a Galileo /?mapa-webu=1&lang=sk pre 100% pokrytie sekcií
-  const sitemapCandidates = [
-    `${rootParsed.origin}/sitemap.xml`,
-    `${rootParsed.origin}/?mapa-webu=1&lang=sk`,
-  ];
+  // Univerzálne čítanie robots.txt a všetkých typov máp webu (vrátane ModernéObce.sk /sitemap/xml a WordPress sitemap indexov)
+  if (focusMode !== "contacts" && maxPages > 12) {
+    const robotsRes = await smartHttpGet(`${rootParsed.origin}/robots.txt`, 4000, 512 * 1024, 3, 0);
+    const robotsSitemaps: string[] = [];
+    if (robotsRes) {
+      const robotsText = decodeHtmlBuffer(robotsRes.buffer, robotsRes.contentType);
+      const smLineRe = /^Sitemap:\s*(\S+)/gim;
+      let rm: RegExpExecArray | null;
+      while ((rm = smLineRe.exec(robotsText)) !== null) {
+        const smHref = rm[1].trim();
+        try {
+          const smParsed = new URL(smHref, rootParsed.origin);
+          if (isAllowedEcosystemHost(smParsed.hostname, rootBaseDomain)) {
+            alignWithCanonicalRoot(smParsed, rootParsed, rootBaseDomain);
+            const canonicalSm = canonicalizeUrl(smParsed.href);
+            if (canonicalSm && !robotsSitemaps.includes(canonicalSm)) {
+              robotsSitemaps.push(canonicalSm);
+            }
+          }
+        } catch {
+          // ignore malformed robots sitemap URL
+        }
+      }
+    }
 
-  const sitemapResponses = await Promise.all(
-    sitemapCandidates.map((u) => smartHttpGet(u, 4500))
-  );
+    const sitemapCandidates =
+      robotsSitemaps.length > 0
+        ? [
+            ...robotsSitemaps.slice(0, 4),
+            `${rootParsed.origin}/?mapa-webu=1&lang=sk`,
+          ]
+        : [
+            `${rootParsed.origin}/sitemap.xml`,
+            `${rootParsed.origin}/sitemap/xml`,
+            `${rootParsed.origin}/sitemap_index.xml`,
+            `${rootParsed.origin}/wp-sitemap.xml`,
+            `${rootParsed.origin}/sitemap`,
+            `${rootParsed.origin}/?mapa-webu=1&lang=sk`,
+          ];
 
-  for (const smRes of sitemapResponses) {
-    if (!smRes) continue;
-    const smText = decodeHtmlBuffer(smRes.buffer, smRes.contentType);
-    if (smText.includes("<loc>")) {
-      const locMatches = [...smText.matchAll(/<loc>([\s\S]*?)<\/loc>/gi)];
-      for (const lm of locMatches.slice(0, 150)) {
+    const uniqueSitemapCandidates = Array.from(new Set(sitemapCandidates));
+    const sitemapResponses = await Promise.all(
+      uniqueSitemapCandidates.map((u) => smartHttpGet(u, 5000, 6 * 1024 * 1024, 4, 0))
+    );
+
+    const discoveredSitemapEntries = new Map<string, number>();
+    const childSitemapUrls: string[] = [];
+
+    const collectLocsFromXml = (xmlText: string) => {
+      const locMatches = [...xmlText.matchAll(/<loc>([\s\S]*?)<\/loc>/gi)];
+      if (/<sitemapindex/i.test(xmlText)) {
+        for (const lm of locMatches) {
+          const locUrl = decodeHtmlEntities(lm[1]).trim();
+          try {
+            const parsedLoc = new URL(locUrl);
+            if (isAllowedEcosystemHost(parsedLoc.hostname, rootBaseDomain)) {
+              alignWithCanonicalRoot(parsedLoc, rootParsed, rootBaseDomain);
+              const canonicalChild = canonicalizeUrl(parsedLoc.href);
+              if (canonicalChild && !childSitemapUrls.includes(canonicalChild)) {
+                childSitemapUrls.push(canonicalChild);
+              }
+            }
+          } catch {
+            // ignore
+          }
+        }
+        return;
+      }
+
+      for (const lm of locMatches) {
         const locUrl = decodeHtmlEntities(lm[1]).trim();
         try {
           const parsedLoc = new URL(locUrl);
-          if (isAllowedEcosystemHost(parsedLoc.hostname, rootBaseDomain)) {
-            enqueue(parsedLoc.href, scoreSubpagePriority(parsedLoc.href, "", focusMode));
+          if (!isAllowedEcosystemHost(parsedLoc.hostname, rootBaseDomain)) continue;
+          alignWithCanonicalRoot(parsedLoc, rootParsed, rootBaseDomain);
+          const canonicalLoc = canonicalizeUrl(parsedLoc.href);
+          if (!canonicalLoc) continue;
+          const prio = scoreSubpagePriority(canonicalLoc, "", focusMode);
+          if (prio < 0) continue;
+          const prev = discoveredSitemapEntries.get(canonicalLoc);
+          if (prev === undefined || prio > prev) {
+            discoveredSitemapEntries.set(canonicalLoc, prio);
           }
         } catch {
           // ignore
         }
       }
-    } else if (smRes.contentType.includes("html")) {
-      visitedPages.add(smRes.finalUrl.split("#")[0]);
-      processHtmlPage(smRes.finalUrl, smText);
+    };
+
+    for (const smRes of sitemapResponses) {
+      if (!smRes) continue;
+      const smText = decodeHtmlBuffer(smRes.buffer, smRes.contentType);
+      if (smText.includes("<loc>")) {
+        collectLocsFromXml(smText);
+      } else if (smRes.contentType.toLowerCase().includes("html")) {
+        if (isLikelyDuplicateHtml(smText, homeHtml)) {
+          continue;
+        }
+        const canonicalSmFinal = canonicalizeUrl(smRes.finalUrl);
+        if (!visitedPages.has(canonicalSmFinal)) {
+          visitedPages.add(canonicalSmFinal);
+          processHtmlPage(canonicalSmFinal, smText);
+        }
+      }
+    }
+
+    // Podpora vnorených sitemap indexov (<sitemapindex>), max 6 najrelevantnejších child sitemap
+    if (childSitemapUrls.length > 0) {
+      const scoreChildSm = (u: string) => {
+        const l = u.toLowerCase();
+        let sc = 0;
+        if (/(zverejn|zmluv|vzn|page|post|novink|dokument|uznesen|zapisnic)/i.test(l)) sc += 50;
+        if (/(tag|author|gallery|image|video|event)/i.test(l)) sc -= 30;
+        return sc;
+      };
+      const topChildren = childSitemapUrls
+        .sort((a, b) => scoreChildSm(b) - scoreChildSm(a) || a.localeCompare(b))
+        .slice(0, 6);
+      const childResponses = await Promise.all(
+        topChildren.map((u) => smartHttpGet(u, 5000, 6 * 1024 * 1024, 4, 0))
+      );
+      for (const chRes of childResponses) {
+        if (!chRes) continue;
+        const chText = decodeHtmlBuffer(chRes.buffer, chRes.contentType);
+        if (chText.includes("<loc>")) {
+          collectLocsFromXml(chText);
+        }
+      }
+    }
+
+    // Prioritizácia VŠETKÝCH objavených URL zo sitemap ešte pred orezaním na top 500
+    const prioritizedSitemapUrls = Array.from(discoveredSitemapEntries.entries())
+      .map(([url, priority]) => ({ url, priority }))
+      .sort((a, b) => b.priority - a.priority || a.url.localeCompare(b.url))
+      .slice(0, 500);
+
+    for (const entry of prioritizedSitemapUrls) {
+      enqueue(entry.url, entry.priority);
     }
   }
 
-  // BFS prechádzanie prioritného frontu po paralelných dávkach (8 stránok naraz)
-  const CONCURRENCY = 8;
+  // BFS prechádzanie prioritného frontu po paralelných dávkach
   while (queue.length > 0 && pages.length < maxPages) {
     if (deadline && Date.now() >= deadline) break;
-    queue.sort((a, b) => b.priority - a.priority);
-    queue.sort((a, b) => b.priority - a.priority);
+    queue.sort((a, b) => b.priority - a.priority || a.url.localeCompare(b.url));
     const remainingSlots = maxPages - pages.length;
-    const batch = queue.splice(0, Math.min(CONCURRENCY, remainingSlots));
+    const batch = queue.splice(0, Math.min(concurrency, remainingSlots));
 
     for (const b of batch) {
       visitedPages.add(b.url);
@@ -522,21 +805,22 @@ export async function crawlMunicipalWebsite(
 
     const fetchedBatch = await Promise.all(
       batch.map(async (item) => {
-        const r = await smartHttpGet(item.url, 6000);
+        const r = await smartHttpGet(item.url, 7000, 8 * 1024 * 1024, 6, 1);
         return { requestedUrl: item.url, res: r };
       })
     );
 
     for (const { requestedUrl, res } of fetchedBatch) {
       if (!res) continue;
+      const canonicalFinal = canonicalizeUrl(res.finalUrl);
       const ct = res.contentType.toLowerCase();
       // Ak sa z odkazu bez .pdf prípony vykľulo priame PDF!
       if (ct.includes("application/pdf") || res.buffer.slice(0, 5).toString("latin1") === "%PDF-") {
-        if (!docMap.has(res.finalUrl) && docMap.size < maxDocs) {
-          const { date, year } = inferDocumentDate("", res.finalUrl, "");
-          docMap.set(res.finalUrl, {
-            docUrl: res.finalUrl,
-            label: decodeURIComponent(new URL(res.finalUrl).pathname.split("/").pop() || "dokument.pdf"),
+        if (!docMap.has(canonicalFinal) && docMap.size < maxDocs) {
+          const { date, year } = inferDocumentDate("", canonicalFinal, "");
+          docMap.set(canonicalFinal, {
+            docUrl: canonicalFinal,
+            label: decodeURIComponent(new URL(canonicalFinal).pathname.split("/").pop() || "dokument.pdf"),
             contextText: "",
             foundOnPage: requestedUrl,
             inferredDate: date,
@@ -547,11 +831,14 @@ export async function crawlMunicipalWebsite(
       }
 
       if (ct.includes("html") || ct === "") {
+        visitedPages.add(canonicalFinal);
         const html = decodeHtmlBuffer(res.buffer, res.contentType);
-        processHtmlPage(res.finalUrl, html);
+        processHtmlPage(canonicalFinal, html);
       }
     }
   }
+
+  queue.sort((a, b) => b.priority - a.priority || a.url.localeCompare(b.url));
 
   return {
     rootUrl,
@@ -559,5 +846,198 @@ export async function crawlMunicipalWebsite(
     reachable: true,
     pages,
     documents: Array.from(docMap.values()),
+    remainingQueue: queue.filter((q) => q.priority >= 25).slice(0, 250),
+  };
+}
+
+/**
+ * Dávkové doskenovanie ďalších prioritných podstránok (napr. pri dvojúrovňových registroch zmlúv a zápisníc)
+ */
+export async function crawlSpecificPagesBatch(options: {
+  rootUrl: string;
+  pageUrls: string[];
+  alreadyVisitedUrls: string[];
+  maxPages?: number;
+  timeBudgetMs?: number;
+  concurrency?: number;
+}): Promise<{
+  pages: DiscoveredPage[];
+  documents: DiscoveredDocumentLink[];
+  discoveredSubpages: { url: string; priority: number }[];
+  remainingPageUrls: string[];
+}> {
+  const maxPages = options.maxPages ?? 45;
+  const concurrency = options.concurrency ?? 5;
+  const deadline = options.timeBudgetMs ? Date.now() + options.timeBudgetMs : null;
+
+  const rootCheck = validatePublicTargetUrl(options.rootUrl);
+  if (!rootCheck.valid) {
+    return {
+      pages: [],
+      documents: [],
+      discoveredSubpages: [],
+      remainingPageUrls: [],
+    };
+  }
+
+  const rootCanonical = canonicalizeUrl(rootCheck.normalizedUrl);
+  const rootParsed = new URL(rootCanonical);
+  const rootBaseDomain = stripWww(rootParsed.hostname);
+
+  const visited = new Set<string>(
+    (options.alreadyVisitedUrls || []).map((u) => canonicalizeUrl(u)).filter(Boolean)
+  );
+
+  const normalizedTargets: string[] = [];
+  const seenTargets = new Set<string>();
+  for (const raw of options.pageUrls || []) {
+    const clean = canonicalizeUrl(raw);
+    if (!clean || visited.has(clean) || seenTargets.has(clean)) continue;
+    seenTargets.add(clean);
+    normalizedTargets.push(clean);
+  }
+
+  const toProcess = normalizedTargets.slice(0, maxPages);
+  const deferred = normalizedTargets.slice(maxPages);
+
+  const pages: DiscoveredPage[] = [];
+  const docMap = new Map<string, DiscoveredDocumentLink>();
+  const discoveredSubMap = new Map<string, number>();
+
+  let idx = 0;
+  while (idx < toProcess.length) {
+    if (deadline && Date.now() >= deadline) break;
+    const slice = toProcess.slice(idx, idx + concurrency);
+    idx += slice.length;
+
+    for (const u of slice) {
+      visited.add(u);
+    }
+
+    const fetched = await Promise.all(
+      slice.map(async (u) => {
+        const res = await smartHttpGet(u, 7000, 8 * 1024 * 1024, 6, 1);
+        return { requestedUrl: u, res };
+      })
+    );
+
+    for (const { requestedUrl, res } of fetched) {
+      if (!res) continue;
+      const canonicalFinal = canonicalizeUrl(res.finalUrl);
+      const ct = res.contentType.toLowerCase();
+
+      if (ct.includes("application/pdf") || res.buffer.slice(0, 5).toString("latin1") === "%PDF-") {
+        if (!docMap.has(canonicalFinal)) {
+          const { date, year } = inferDocumentDate("", canonicalFinal, "");
+          docMap.set(canonicalFinal, {
+            docUrl: canonicalFinal,
+            label: decodeURIComponent(new URL(canonicalFinal).pathname.split("/").pop() || "dokument.pdf"),
+            contextText: "",
+            foundOnPage: requestedUrl,
+            inferredDate: date,
+            inferredYear: year,
+          });
+        }
+        continue;
+      }
+
+      if (!(ct.includes("html") || ct === "")) continue;
+      visited.add(canonicalFinal);
+
+      const html = decodeHtmlBuffer(res.buffer, res.contentType);
+      const titleMatch = html.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
+      const title = titleMatch ? htmlToCleanText(titleMatch[1]).slice(0, 140) : canonicalFinal;
+      const cleanText = htmlToCleanText(html);
+
+      pages.push({
+        url: canonicalFinal,
+        title,
+        html,
+        text: cleanText,
+      });
+
+      const anchorRe = /<a\s+[^>]*href=["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi;
+      let m: RegExpExecArray | null;
+      while ((m = anchorRe.exec(html)) !== null) {
+        const rawHref = decodeHtmlEntities(m[1]).trim();
+        if (
+          !rawHref ||
+          rawHref.startsWith("#") ||
+          rawHref.startsWith("mailto:") ||
+          rawHref.startsWith("tel:") ||
+          rawHref.startsWith("javascript:")
+        ) {
+          continue;
+        }
+        let resolved: URL;
+        try {
+          resolved = new URL(rawHref, canonicalFinal);
+        } catch {
+          continue;
+        }
+        if (resolved.protocol !== "http:" && resolved.protocol !== "https:") continue;
+        if (!isAllowedEcosystemHost(resolved.hostname, rootBaseDomain)) continue;
+        alignWithCanonicalRoot(resolved, rootParsed, rootBaseDomain);
+
+        const label = htmlToCleanText(m[2]).slice(0, 180);
+        const ctxStart = Math.max(0, m.index - 140);
+        const ctxEnd = Math.min(html.length, m.index + m[0].length + 160);
+        const contextText = htmlToCleanText(html.slice(ctxStart, ctxEnd)).slice(0, 260);
+
+        if (isDocumentDownloadUrl(resolved, label)) {
+          const canonicalDocUrl = canonicalizeUrl(resolved.href);
+          if (!docMap.has(canonicalDocUrl)) {
+            const { date, year } = inferDocumentDate(label, canonicalDocUrl, contextText);
+            const effectiveLabel =
+              label && !/^(stiahnuť|stiahnut|tu ku stiahnutiu|pdf|dokument|zobraziť|otvoriť)$/i.test(label)
+                ? label
+                : contextText.slice(0, 120) ||
+                  decodeURIComponent(resolved.pathname.split("/").pop() || "dokument.pdf");
+            docMap.set(canonicalDocUrl, {
+              docUrl: canonicalDocUrl,
+              label: effectiveLabel,
+              contextText,
+              foundOnPage: canonicalFinal,
+              inferredDate: date,
+              inferredYear: year,
+            });
+          }
+        } else {
+          if (stripWww(resolved.hostname) === "osobnyudaj.sk" && canonicalFinal.includes("osobnyudaj.sk")) {
+            continue;
+          }
+          const canonicalSub = canonicalizeUrl(resolved.href);
+          if (visited.has(canonicalSub)) continue;
+          const prio = scoreSubpagePriority(canonicalSub, `${label} ${contextText}`, "legal");
+          if (prio >= 40) {
+            const prev = discoveredSubMap.get(canonicalSub);
+            if (prev === undefined || prio > prev) {
+              discoveredSubMap.set(canonicalSub, prio);
+            }
+          }
+        }
+      }
+    }
+  }
+
+  const unprocessed = [...toProcess.slice(idx), ...deferred];
+  const discoveredSubpages = Array.from(discoveredSubMap.entries())
+    .map(([url, priority]) => ({ url, priority }))
+    .sort((a, b) => b.priority - a.priority || a.url.localeCompare(b.url));
+
+  const remainingSet = new Set<string>(unprocessed);
+  const remainingPageUrls: string[] = [...unprocessed];
+  for (const sub of discoveredSubpages) {
+    if (!remainingSet.has(sub.url) && !visited.has(sub.url)) {
+      remainingSet.add(sub.url);
+      remainingPageUrls.push(sub.url);
+    }
+  }
+
+  return {
+    pages,
+    documents: Array.from(docMap.values()),
+    discoveredSubpages,
+    remainingPageUrls: remainingPageUrls.slice(0, 250),
   };
 }

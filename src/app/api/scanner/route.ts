@@ -11,6 +11,9 @@ import { crawlMunicipalWebsite, smartHttpGet } from "@/lib/municipalCrawler";
 import { extractFullPdfText } from "@/lib/pdfExtractor";
 import { requireStudioAuth } from "@/lib/studioAuth";
 
+export const dynamic = "force-dynamic";
+export const maxDuration = 60;
+
 export async function POST(req: NextRequest) {
   const unauthorized = requireStudioAuth(req);
   if (unauthorized) return unauthorized;
@@ -32,10 +35,12 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    // 1. Hĺbkové prehľadanie celého webu obce (až 55 podstránok, sitemapa, registre, až 500 dokumentov)
+    // 1. Hĺbkové prehľadanie celého webu obce (až 60 podstránok, sitemapa, registre, až 600 dokumentov)
     const crawl = await crawlMunicipalWebsite(urlCheck.normalizedUrl, {
-      maxPages: 55,
-      maxDocs: 500,
+      maxPages: 60,
+      maxDocs: 600,
+      timeBudgetMs: 22000,
+      concurrency: 5,
     });
 
     if (!crawl.reachable || crawl.pages.length === 0) {

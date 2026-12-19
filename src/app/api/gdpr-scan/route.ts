@@ -12,6 +12,7 @@ import { saveFestivoJsonItem } from "@/lib/festivoStorage";
 import { validatePublicTargetUrl } from "@/lib/security";
 import {
   crawlMunicipalWebsite,
+  crawlSpecificPagesBatch,
   inferDocumentDate,
   smartHttpGet,
 } from "@/lib/municipalCrawler";
@@ -221,23 +222,177 @@ export async function POST(req: NextRequest) {
   try {
     const body = await req.json();
 
-    // Režim doskenovania ďalšej dávky dokumentov až do 100 % pokrytia
+    // Režim doskenovania ďalšej dávky podstránok a dokumentov až do 100 % pokrytia
     if (body?.action === "CONTINUE_BATCH") {
-      const targets: RemainingGdprDocTarget[] = Array.isArray(body.remainingDocTargets)
+      const batchStartMs = Date.now();
+      const rawTargets: RemainingGdprDocTarget[] = Array.isArray(body.remainingDocTargets)
         ? body.remainingDocTargets
         : [];
+      const incomingRemainingPageUrls: string[] = Array.isArray(body.remainingPageUrls)
+        ? body.remainingPageUrls
+        : [];
+      const existingCrawledUrls: string[] = Array.isArray(body.crawledUrls)
+        ? body.crawledUrls
+        : [];
+      const existingKnownDocUrls: string[] = Array.isArray(body.knownDocUrls)
+        ? body.knownDocUrls
+        : [];
+      const targetRootUrl: string = typeof body.websiteUrl === "string" ? body.websiteUrl : "";
       const maxBatch = Math.max(10, Math.min(100, Number(body.maxBatch) || 80));
 
-      const batchRes = await analyzeDocumentTargetsBatch(targets, maxBatch, 42000);
+      const knownDocsSet = new Set<string>(existingKnownDocUrls);
+      const batchIncidents: GdprIncident[] = [];
+      let pagesScannedDelta = 0;
+      let newCrawledUrls: string[] = [];
+      let totalDocsFoundDelta = 0;
+      const newKnownDocUrls: string[] = [];
+      let nextRemainingPageUrls: string[] = incomingRemainingPageUrls;
+      let extraSkippedPreGdpr = 0;
+      let extraDpoFound = false;
+      let extraDpoEvidenceUrl = "";
+      let extraGdprPageFound = false;
+
+      let targets: RemainingGdprDocTarget[] = [...rawTargets];
+
+      // Ak zostávajú prioritné podstránky a fronta dokumentov je menšia než 40, najprv doskenujeme ďalšiu dávku podstránok
+      if (incomingRemainingPageUrls.length > 0 && rawTargets.length < 40 && targetRootUrl) {
+        const pageBatch = await crawlSpecificPagesBatch({
+          rootUrl: targetRootUrl,
+          pageUrls: incomingRemainingPageUrls,
+          alreadyVisitedUrls: existingCrawledUrls,
+          maxPages: 40,
+          timeBudgetMs: 14000,
+          concurrency: 5,
+        });
+
+        pageBatch.pages.sort((a, b) => a.url.localeCompare(b.url));
+        pagesScannedDelta = pageBatch.pages.length;
+        newCrawledUrls = pageBatch.pages.map((p) => p.url);
+
+        for (const pg of pageBatch.pages) {
+          const lower = `${pg.title} ${pg.url} ${pg.text}`.toLowerCase();
+          if (
+            lower.includes("ochrana osobných údajov") ||
+            lower.includes("osobnyudaj.sk") ||
+            lower.includes("gdpr")
+          ) {
+            extraGdprPageFound = true;
+          }
+          if (
+            lower.includes("zodpovedná osoba") ||
+            lower.includes("zodpovednej osoby") ||
+            lower.includes("osobnyudaj.sk/informovanie") ||
+            lower.includes("dpo@")
+          ) {
+            extraDpoFound = true;
+            if (!extraDpoEvidenceUrl) extraDpoEvidenceUrl = pg.url;
+          }
+
+          const { date: pgDate, year: pgYear } = inferDocumentDate(pg.title, pg.url, "");
+          if (isBeforeGdprEffectiveDate(pgDate, pgYear)) {
+            extraSkippedPreGdpr++;
+            continue;
+          }
+
+          batchIncidents.push(
+            ...detectGdprIncidentsInText({
+              text: pg.text,
+              pageUrl: pg.url,
+              documentUrl: pg.url,
+              documentName: pg.title,
+              documentDateLabel: formatDocDateLabel(pgDate, pgYear, false),
+              sourceType: "HTML stránka",
+            })
+          );
+        }
+
+        const newEligibleTargets: RemainingGdprDocTarget[] = [];
+        for (const doc of pageBatch.documents) {
+          if (knownDocsSet.has(doc.docUrl)) continue;
+          knownDocsSet.add(doc.docUrl);
+          newKnownDocUrls.push(doc.docUrl);
+          totalDocsFoundDelta++;
+
+          const preGdpr = isBeforeGdprEffectiveDate(doc.inferredDate, doc.inferredYear);
+          if (preGdpr) {
+            if (PRE_GDPR_CRITICAL_DOC_RE.test(`${doc.label} ${doc.foundOnPage} ${doc.contextText}`)) {
+              newEligibleTargets.push({
+                docUrl: doc.docUrl,
+                label: doc.label,
+                contextText: doc.contextText,
+                foundOnPage: doc.foundOnPage,
+                inferredDateIso: doc.inferredDate ? doc.inferredDate.toISOString() : null,
+                inferredYear: doc.inferredYear,
+                pre2018CriticalOnly: true,
+              });
+            } else {
+              extraSkippedPreGdpr++;
+            }
+          } else {
+            newEligibleTargets.push({
+              docUrl: doc.docUrl,
+              label: doc.label,
+              contextText: doc.contextText,
+              foundOnPage: doc.foundOnPage,
+              inferredDateIso: doc.inferredDate ? doc.inferredDate.toISOString() : null,
+              inferredYear: doc.inferredYear,
+              pre2018CriticalOnly: false,
+            });
+          }
+        }
+
+        const existingTargetUrls = new Set(targets.map((t) => t.docUrl));
+        for (const nt of newEligibleTargets) {
+          if (!existingTargetUrls.has(nt.docUrl)) {
+            existingTargetUrls.add(nt.docUrl);
+            targets.push(nt);
+          }
+        }
+
+        targets.sort((a, b) => {
+          if (a.pre2018CriticalOnly !== b.pre2018CriticalOnly) {
+            return a.pre2018CriticalOnly ? 1 : -1;
+          }
+          const scoreTarget = (d: RemainingGdprDocTarget) => {
+            const s = `${d.label} ${d.foundOnPage} ${d.contextText}`.toLowerCase();
+            let sc = 0;
+            if (/(zmluv|najom|nájom|kupn|kúpn|darovac)/i.test(s)) sc += 32;
+            if (/(zapisnic|zápisnic|uznesen|dlžn|dlzn)/i.test(s)) sc += 28;
+            if (/(uradn|úradn|fakt|objedn|ziados|žiados|petíci|petici)/i.test(s)) sc += 20;
+            if (/(vzn|smernic|poriadok)/i.test(s)) sc -= 10;
+            if (d.inferredYear && d.inferredYear >= 2022) sc += 5;
+            return sc;
+          };
+          return scoreTarget(b) - scoreTarget(a) || a.docUrl.localeCompare(b.docUrl);
+        });
+
+        const crawledAllSet = new Set<string>([...existingCrawledUrls, ...newCrawledUrls]);
+        nextRemainingPageUrls = pageBatch.remainingPageUrls
+          .filter((u) => !crawledAllSet.has(u))
+          .slice(0, 180);
+      }
+
+      const elapsedMs = Date.now() - batchStartMs;
+      const docTimeBudgetMs = Math.max(18000, 42000 - elapsedMs);
+      const batchRes = await analyzeDocumentTargetsBatch(targets, maxBatch, docTimeBudgetMs);
       return NextResponse.json({
         success: true,
-        batchIncidents: batchRes.incidents,
+        batchIncidents: [...batchIncidents, ...batchRes.incidents],
         pdfsScanned: batchRes.pdfsScanned,
         officeDocsScanned: batchRes.officeDocsScanned,
         preGdprCriticalDocsChecked: batchRes.preGdprCriticalDocsChecked,
-        skippedPreGdprCount: batchRes.skippedPreGdprCount,
+        skippedPreGdprCount: extraSkippedPreGdpr + batchRes.skippedPreGdprCount,
         remainingDocTargets: batchRes.remainingDocTargets,
         remainingDocsCount: batchRes.remainingDocTargets.length,
+        pagesScannedDelta,
+        newCrawledUrls,
+        totalDocsFoundDelta,
+        newKnownDocUrls,
+        remainingPageUrls: nextRemainingPageUrls,
+        remainingPagesCount: nextRemainingPageUrls.length,
+        extraDpoFound,
+        extraDpoEvidenceUrl,
+        extraGdprPageFound,
       });
     }
 
@@ -255,7 +410,8 @@ export async function POST(req: NextRequest) {
     const crawl = await crawlMunicipalWebsite(urlCheck.normalizedUrl, {
       maxPages: 110,
       maxDocs: 1500,
-      timeBudgetMs: 18000,
+      timeBudgetMs: 22000,
+      concurrency: 5,
     });
 
     if (!crawl.reachable || crawl.pages.length === 0) {
@@ -265,11 +421,13 @@ export async function POST(req: NextRequest) {
       );
     }
 
+    const sortedPages = [...crawl.pages].sort((a, b) => a.url.localeCompare(b.url));
+
     const incidents: GdprIncident[] = [];
     let skippedPreGdprCount = 0;
 
     // 2. Kontrola HTML podstránok (prísne od 25. 5. 2018; archívne články spred 25. 5. 2018 vynechávame)
-    for (const pg of crawl.pages) {
+    for (const pg of sortedPages) {
       const { date: pgDate, year: pgYear } = inferDocumentDate(pg.title, pg.url, "");
       if (isBeforeGdprEffectiveDate(pgDate, pgYear)) {
         skippedPreGdprCount++;
@@ -293,7 +451,7 @@ export async function POST(req: NextRequest) {
     let dpoEvidenceUrl = "";
     let hasGdprPage = false;
 
-    for (const pg of crawl.pages) {
+    for (const pg of sortedPages) {
       const lower = `${pg.title} ${pg.url} ${pg.text}`.toLowerCase();
       if (
         lower.includes("ochrana osobných údajov") ||
@@ -397,7 +555,7 @@ export async function POST(req: NextRequest) {
         if (d.inferredYear && d.inferredYear >= 2022) sc += 5;
         return sc;
       };
-      return scoreTarget(b) - scoreTarget(a);
+      return scoreTarget(b) - scoreTarget(a) || a.docUrl.localeCompare(b.docUrl);
     });
 
     const batchRes = await analyzeDocumentTargetsBatch(eligibleTargets, 80, 28000);
@@ -413,13 +571,16 @@ export async function POST(req: NextRequest) {
       ? "STREDNÉ RIZIKO"
       : "NÍZKE RIZIKO";
 
+    const remainingPageUrls = (crawl.remainingQueue || []).map((q) => q.url).slice(0, 180);
+    const knownDocUrls = crawl.documents.map((d) => d.docUrl);
+
     const summary: GdprScanSummary = {
       municipalityName,
       websiteUrl: crawl.rootUrl,
       scannedAt: new Date().toISOString(),
       gdprEffectiveCutoff: "25. 05. 2018 (Nariadenie EÚ 2016/679 & zákon č. 18/2018 Z. z.)",
       gdprScopeStatement: GDPR_SCOPE_STATEMENT,
-      pagesScanned: crawl.pages.length,
+      pagesScanned: sortedPages.length,
       totalDocsFound: crawl.documents.length,
       eligibleDocsCount: eligibleTargets.length,
       pdfsScanned: batchRes.pdfsScanned,
@@ -428,7 +589,10 @@ export async function POST(req: NextRequest) {
       skippedPreGdprCount,
       remainingDocsCount: batchRes.remainingDocTargets.length,
       remainingDocTargets: batchRes.remainingDocTargets,
-      crawledUrls: crawl.pages.map((p) => p.url),
+      remainingPageUrls,
+      remainingPagesCount: remainingPageUrls.length,
+      knownDocUrls,
+      crawledUrls: sortedPages.map((p) => p.url),
       hasDpoContact,
       dpoEvidenceUrl,
       hasGdprPage,
@@ -436,12 +600,14 @@ export async function POST(req: NextRequest) {
       incidents,
     };
 
-    // Do histórie ukladáme bez veľkého poľa remainingDocTargets
+    // Do histórie ukladáme bez veľkých polí remainingDocTargets / remainingPageUrls / knownDocUrls
     await saveFestivoJsonItem("festivo_scans.json", {
       id: crypto.randomUUID(),
       type: "gdpr_scan",
       ...summary,
       remainingDocTargets: undefined,
+      remainingPageUrls: undefined,
+      knownDocUrls: undefined,
     });
 
     return NextResponse.json({

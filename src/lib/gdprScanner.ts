@@ -45,6 +45,9 @@ export interface GdprScanSummary {
   skippedPreGdprCount: number;
   remainingDocsCount: number;
   remainingDocTargets: RemainingGdprDocTarget[];
+  remainingPageUrls?: string[];
+  remainingPagesCount?: number;
+  knownDocUrls?: string[];
   crawledUrls: string[];
   hasDpoContact: boolean;
   dpoEvidenceUrl: string;
