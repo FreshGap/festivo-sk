@@ -98,9 +98,30 @@ function alignWithCanonicalRoot(resolved: URL, rootParsed: URL, rootBaseDomain: 
   return resolved;
 }
 
+const keepAliveHttpAgent = new http.Agent({
+  keepAlive: true,
+  maxSockets: 10,
+  keepAliveMsecs: 15000,
+});
+const keepAliveHttpsAgent = new https.Agent({
+  keepAlive: true,
+  maxSockets: 10,
+  keepAliveMsecs: 15000,
+  rejectUnauthorized: false,
+});
+
+const NON_DOCUMENT_BINARY_EXT_RE =
+  /\.(mp3|m4a|wma|wav|ogg|flac|aac|mp4|m4v|mov|avi|wmv|mkv|webm|jpg|jpeg|png|gif|webp|bmp|svg|ico|tif|tiff|zip|rar|7z|tar|gz|bz2|exe|msi|apk|dmg|iso|css|js|mjs|map|woff|woff2|ttf|eot|otf)$/i;
+
+function isNonDocumentBinaryUrl(urlObj: URL): boolean {
+  const pathLower = urlObj.pathname.toLowerCase();
+  if (pathLower.includes("/evt_image.php")) return true;
+  return NON_DOCUMENT_BINARY_EXT_RE.test(pathLower);
+}
+
 /**
  * Odolný SSRF-safe HTTP/HTTPS fetcher, ktorý zvláda presmerovania, kompresiu (gzip/deflate/br),
- * neúplné SSL reťazce obecných webov aj krátke zopakovanie pri 429/502/503/504 alebo timeoute.
+ * persistentné Keep-Alive spojenia, neúplné SSL reťazce obecných webov aj krátke zopakovanie pri 429/502/503/504 alebo timeoute.
  */
 export function smartHttpGet(
   rawUrl: string,
@@ -145,13 +166,14 @@ export function smartHttpGet(
     const req = lib.get(
       targetUrl,
       {
-        rejectUnauthorized: false,
+        agent: parsed.protocol === "https:" ? keepAliveHttpsAgent : keepAliveHttpAgent,
         headers: {
           "User-Agent":
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
           Accept: "text/html,application/xhtml+xml,application/xml;q=0.9,application/pdf,*/*;q=0.8",
           "Accept-Language": "sk-SK,sk;q=0.9,cs;q=0.8,en;q=0.6",
           "Accept-Encoding": "gzip, deflate, br",
+          Connection: "keep-alive",
         },
         timeout: timeoutMs,
       },
@@ -177,6 +199,30 @@ export function smartHttpGet(
 
         if (status < 200 || status >= 400) {
           res.resume();
+          finish(null);
+          return;
+        }
+
+        // Okamžité odmietnutie nadmerných alebo multimediálnych súborov podľa hlavičiek (0 KB prenesených dát)
+        const contentLength = Number(res.headers["content-length"] || 0);
+        if (contentLength > maxBytes) {
+          res.destroy();
+          finish(null);
+          return;
+        }
+        const rawCt = String(res.headers["content-type"] || "").toLowerCase();
+        if (
+          rawCt.startsWith("audio/") ||
+          rawCt.startsWith("video/") ||
+          rawCt.startsWith("image/") ||
+          rawCt.startsWith("font/") ||
+          rawCt.startsWith("text/css") ||
+          rawCt.startsWith("application/javascript") ||
+          rawCt.startsWith("application/zip") ||
+          rawCt.startsWith("application/x-rar") ||
+          rawCt.startsWith("application/x-7z")
+        ) {
+          res.destroy();
           finish(null);
           return;
         }
@@ -344,6 +390,24 @@ function isDocumentDownloadUrl(urlObj: URL, anchorLabel: string): boolean {
   return false;
 }
 
+function extractCmsItemId(urlStr: string): number {
+  const m =
+    urlStr.match(/\/zverejnovanie\/detail\/(\d+)(?:\/|$)/i) ||
+    urlStr.match(/\/novinka\/(\d+)(?:\/|$)/i) ||
+    urlStr.match(/-(\d+)\.html(?:$|\?)/i);
+  return m ? parseInt(m[1], 10) : 0;
+}
+
+function compareQueueItems(
+  a: { url: string; priority: number },
+  b: { url: string; priority: number }
+): number {
+  if (b.priority !== a.priority) return b.priority - a.priority;
+  const idDiff = extractCmsItemId(b.url) - extractCmsItemId(a.url);
+  if (idDiff !== 0) return idDiff;
+  return a.url.localeCompare(b.url);
+}
+
 function scoreSubpagePriority(
   urlStr: string,
   anchorText: string,
@@ -354,12 +418,20 @@ function scoreSubpagePriority(
 
   // Ignorovať cudzie jazykové mutácie, prepínače jazykov, galérie fotiek, vyhľadávanie, ankety, smútočné oznamy, filtračné pasce externých registrov a technické endpointy
   if (
-    /(\/settings\/language\/|\/en\/|\/de\/|\/hu\/|\/pl\/|\/fr\/|\/es\/|\/ru\/|\/it\/|\/uk\/|\/zh-|lang=en|lang=de|lang=hu|fotogaleri|galeria|kalendar|print=1|format=feed|rss=|\/rss|\/feed\/|\/vyhladavanie|\/search|\/ankety|smutocne-oznamy|prehlasenie-o-cookies|\/cookies|\/podujatia|kalendar-podujati|\/login|\/prihlasenie|\/registracia|\/wp-json\/|\/wp-login|potvrdenie_tlac\.php|[?&](?:orderby|sorting|rowsperpage_filter|prfilter|dodfilter|objfilter|cislofilter|mesiac_filter|rok_filter)=|&pg=[^&]*&pg=)/i.test(
+    /(\/settings\/language\/|\/en\/|\/de\/|\/hu\/|\/pl\/|\/fr\/|\/es\/|\/ru\/|\/it\/|\/uk\/|\/zh-|lang=en|lang=de|lang=hu|fotogaleri|galeria|kalendar|print=1|format=feed|rss=|\/rss|\/feed\/|\/vyhladavanie|\/search|\/ankety|smutocne-oznamy|prehlasenie-o-cookies|\/cookies|\/podujatia|kalendar-podujati|\/login|\/prihlasenie|\/registracia|\/wp-json\/|\/wp-login|\/static_pages\/index(?:$|\?)|potvrdenie_tlac\.php|[?&](?:orderby|sorting|rowsperpage_filter|prfilter|dodfilter|objfilter|cislofilter|mesiac_filter|rok_filter)=|&pg=[^&]*&pg=)/i.test(
       urlLower
     ) ||
     /(fotogaleri|galeria|kalendar podujati|print=1|format=feed)/i.test(anchorText.toLowerCase())
   ) {
     return -10;
+  }
+
+  try {
+    if (isNonDocumentBinaryUrl(new URL(urlStr))) {
+      return -10;
+    }
+  } catch {
+    // ignore malformed url
   }
 
   if (focusMode === "contacts") {
@@ -389,6 +461,11 @@ function scoreSubpagePriority(
     pageNum = parseInt(pathPageMatch[1], 10);
   }
 
+  const inferred = inferDocumentDate(anchorText, urlStr, "");
+  const isExplicitPre2018 =
+    (inferred.date && inferred.date.getUTCFullYear() < 2018) ||
+    (inferred.year !== null && inferred.year < 2018);
+
   const isDetailZver = /\/zverejnovanie\/detail\//i.test(urlLower);
   const isDetailNovinka = /\/novinka\//i.test(urlLower);
   const isLegacyDetail = /zml\d{4}-|\.html\?kshow=/i.test(urlLower);
@@ -396,21 +473,30 @@ function scoreSubpagePriority(
 
   // 2-úrovňové detailové stránky (obsahujú PDF prílohy)
   if (isDetailZver) {
-    if (/(zmluv|najom|nájom|kupn|kúpn|darovac|vzn|uznesen|zapisnic|zápisnic|predaj|prenajom|prenájom)/i.test(s)) {
-      return 62;
+    if (isExplicitPre2018) {
+      return /(zmluv|najom|nájom|kupn|kúpn|darovac|vzn)/i.test(s) ? 24 : 10;
     }
-    return 48;
+    if (/(zmluv|najom|nájom|kupn|kúpn|darovac|vzn|uznesen|zapisnic|zápisnic|predaj|prenajom|prenájom)/i.test(s)) {
+      return 65;
+    }
+    return 54;
   }
 
   if (isDetailNovinka) {
-    if (/(zapisnic|zápisnic|uznesen)/i.test(s) && !/(pozvanka|pozvánka)/i.test(s)) {
-      return 62;
+    if (isExplicitPre2018) {
+      if (/(zapisnic|zápisnic|uznesen|zmluv)/i.test(s) && !/(pozvanka|pozvánka)/i.test(s)) {
+        return 24;
+      }
+      return 5;
     }
-    if (/(zapisnic|zápisnic|uznesen|vzn|nariaden|zmluv|najom|nájom|zamer|zámer|prevod|dlzn|dlžn|rozpocet|rozpočet|kontrol)/i.test(s)) {
-      if (/(pozvanka|pozvánka)/i.test(s) && !/(zapisnic|zápisnic|uznesen)/i.test(s)) {
+    if (/(zapisnic|zápisnic|uznesen)/i.test(s) && !/(pozvanka|pozvánka)/i.test(s)) {
+      return 66;
+    }
+    if (/(vzn|nariaden|zmluv|najom|nájom|zamer|zámer|prevod|dlzn|dlžn|rozpocet|rozpočet|kontrol)/i.test(s)) {
+      if (/(pozvanka|pozvánka)/i.test(s)) {
         return 18;
       }
-      return 52;
+      return 58;
     }
     if (/(pozvanka|pozvánka)/i.test(s)) {
       return 18;
@@ -424,14 +510,25 @@ function scoreSubpagePriority(
 
   // Galileo / WEBYGROUP detailové .html stránky s číselným ID (neobsahujú zoznam hubu)
   if (isNumberedHtmlDetail) {
+    if (isExplicitPre2018) {
+      return 20;
+    }
     if (/(zmluv|najom|nájom|kupn|kúpn|zapisnic|zápisnic|uznesen|vzn)/i.test(s)) {
       return 48;
     }
     return 32;
   }
 
-  // Stránkovanie hlavných zoznamov (napr. /zverejnovanie/1312/zmluvy/2..5)
+  // Stránkovanie hlavných zoznamov (napr. /zverejnovanie/1312/zmluvy/2..8)
   if (pageNum > 1) {
+    if (/faktur/i.test(urlLower)) {
+      return pageNum <= 2 ? 68 : 8;
+    }
+    if (/(zmluv|vzn|nariaden|zapisnic|uznesen|uradna-tabula|objednav|predaj|prenajom|dokument)/i.test(urlLower)) {
+      if (pageNum <= 8) return 74;
+      if (pageNum <= 15) return 35;
+      return 10;
+    }
     if (pageNum <= 5) {
       return 44;
     }
@@ -585,6 +682,7 @@ export async function crawlMunicipalWebsite(
 
     // Extrahovanie všetkých <a href="..."> odkazov + okolitý kontext pre dátumy a názvy
     const anchorRe = /<a\s+[^>]*href=["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi;
+    const paginationMaxByBase = new Map<string, number>();
     let m: RegExpExecArray | null;
 
     while ((m = anchorRe.exec(html)) !== null) {
@@ -609,6 +707,9 @@ export async function crawlMunicipalWebsite(
       if (resolved.protocol !== "http:" && resolved.protocol !== "https:") continue;
       if (!isAllowedEcosystemHost(resolved.hostname, rootBaseDomain)) continue;
       alignWithCanonicalRoot(resolved, rootParsed, rootBaseDomain);
+
+      // Okamžité preskočenie audio/video/obrázkov/archívov (napr. zvukové prílohy .mp3/.wma/.m4a)
+      if (isNonDocumentBinaryUrl(resolved)) continue;
 
       const label = htmlToCleanText(m[2]).slice(0, 180);
       const ctxStart = Math.max(0, m.index - 140);
@@ -642,7 +743,35 @@ export async function crawlMunicipalWebsite(
         const canonicalSubUrl = canonicalizeUrl(resolved.href);
         const prio = scoreSubpagePriority(canonicalSubUrl, `${label} ${contextText}`, focusMode);
         enqueue(canonicalSubUrl, prio);
+
+        if (focusMode === "legal" && maxPages > 30) {
+          const pagMatch = canonicalSubUrl.match(
+            /^(https?:\/\/[^/]+\/(?:zverejnovanie|novinky)\/\d+\/[^/?#]+)\/(\d+)$/i
+          );
+          if (pagMatch) {
+            const baseSectionUrl = pagMatch[1];
+            const pageNum = parseInt(pagMatch[2], 10);
+            const prevMax = paginationMaxByBase.get(baseSectionUrl) || 0;
+            if (pageNum > prevMax) {
+              paginationMaxByBase.set(baseSectionUrl, pageNum);
+            }
+          }
+        }
       }
+    }
+
+    // Expanzia skrytých strán paginácie (napr. ModernéObce.sk zobrazí len /2, /3 a /34)
+    if (focusMode === "legal" && maxPages > 30) {
+      paginationMaxByBase.forEach((maxDetected, baseSectionUrl) => {
+        if (maxDetected >= 4) {
+          const cap = /faktur/i.test(baseSectionUrl) ? 2 : 8;
+          const upper = Math.min(maxDetected, cap);
+          for (let p = 2; p <= upper; p++) {
+            const pageUrlCandidate = `${baseSectionUrl}/${p}`;
+            enqueue(pageUrlCandidate, scoreSubpagePriority(pageUrlCandidate, "", focusMode));
+          }
+        }
+      });
     }
   }
 
@@ -726,6 +855,7 @@ export async function crawlMunicipalWebsite(
           const parsedLoc = new URL(locUrl);
           if (!isAllowedEcosystemHost(parsedLoc.hostname, rootBaseDomain)) continue;
           alignWithCanonicalRoot(parsedLoc, rootParsed, rootBaseDomain);
+          if (isNonDocumentBinaryUrl(parsedLoc)) continue;
           const canonicalLoc = canonicalizeUrl(parsedLoc.href);
           if (!canonicalLoc) continue;
           const prio = scoreSubpagePriority(canonicalLoc, "", focusMode);
@@ -784,7 +914,7 @@ export async function crawlMunicipalWebsite(
     // Prioritizácia VŠETKÝCH objavených URL zo sitemap ešte pred orezaním na top 500
     const prioritizedSitemapUrls = Array.from(discoveredSitemapEntries.entries())
       .map(([url, priority]) => ({ url, priority }))
-      .sort((a, b) => b.priority - a.priority || a.url.localeCompare(b.url))
+      .sort(compareQueueItems)
       .slice(0, 500);
 
     for (const entry of prioritizedSitemapUrls) {
@@ -795,7 +925,7 @@ export async function crawlMunicipalWebsite(
   // BFS prechádzanie prioritného frontu po paralelných dávkach
   while (queue.length > 0 && pages.length < maxPages) {
     if (deadline && Date.now() >= deadline) break;
-    queue.sort((a, b) => b.priority - a.priority || a.url.localeCompare(b.url));
+    queue.sort(compareQueueItems);
     const remainingSlots = maxPages - pages.length;
     const batch = queue.splice(0, Math.min(concurrency, remainingSlots));
 
@@ -805,7 +935,7 @@ export async function crawlMunicipalWebsite(
 
     const fetchedBatch = await Promise.all(
       batch.map(async (item) => {
-        const r = await smartHttpGet(item.url, 7000, 8 * 1024 * 1024, 6, 1);
+        const r = await smartHttpGet(item.url, 4500, 8 * 1024 * 1024, 6, 1);
         return { requestedUrl: item.url, res: r };
       })
     );
@@ -838,7 +968,7 @@ export async function crawlMunicipalWebsite(
     }
   }
 
-  queue.sort((a, b) => b.priority - a.priority || a.url.localeCompare(b.url));
+  queue.sort(compareQueueItems);
 
   return {
     rootUrl,
@@ -916,7 +1046,7 @@ export async function crawlSpecificPagesBatch(options: {
 
     const fetched = await Promise.all(
       slice.map(async (u) => {
-        const res = await smartHttpGet(u, 7000, 8 * 1024 * 1024, 6, 1);
+        const res = await smartHttpGet(u, 4500, 8 * 1024 * 1024, 6, 1);
         return { requestedUrl: u, res };
       })
     );
@@ -978,6 +1108,7 @@ export async function crawlSpecificPagesBatch(options: {
         if (resolved.protocol !== "http:" && resolved.protocol !== "https:") continue;
         if (!isAllowedEcosystemHost(resolved.hostname, rootBaseDomain)) continue;
         alignWithCanonicalRoot(resolved, rootParsed, rootBaseDomain);
+        if (isNonDocumentBinaryUrl(resolved)) continue;
 
         const label = htmlToCleanText(m[2]).slice(0, 180);
         const ctxStart = Math.max(0, m.index - 140);
@@ -1023,7 +1154,7 @@ export async function crawlSpecificPagesBatch(options: {
   const unprocessed = [...toProcess.slice(idx), ...deferred];
   const discoveredSubpages = Array.from(discoveredSubMap.entries())
     .map(([url, priority]) => ({ url, priority }))
-    .sort((a, b) => b.priority - a.priority || a.url.localeCompare(b.url));
+    .sort(compareQueueItems);
 
   const remainingSet = new Set<string>(unprocessed);
   const remainingPageUrls: string[] = [...unprocessed];

@@ -254,15 +254,15 @@ export async function POST(req: NextRequest) {
 
       let targets: RemainingGdprDocTarget[] = [...rawTargets];
 
-      // Ak zostávajú prioritné podstránky a fronta dokumentov je menšia než 40, najprv doskenujeme ďalšiu dávku podstránok
-      if (incomingRemainingPageUrls.length > 0 && rawTargets.length < 40 && targetRootUrl) {
+      // Ak zostávajú prioritné podstránky a fronta dokumentov je menšia než 60, najprv doskenujeme ďalšiu dávku podstránok
+      if (incomingRemainingPageUrls.length > 0 && rawTargets.length < 60 && targetRootUrl) {
         const pageBatch = await crawlSpecificPagesBatch({
           rootUrl: targetRootUrl,
           pageUrls: incomingRemainingPageUrls,
           alreadyVisitedUrls: existingCrawledUrls,
-          maxPages: 40,
-          timeBudgetMs: 14000,
-          concurrency: 5,
+          maxPages: 80,
+          timeBudgetMs: 16000,
+          concurrency: 8,
         });
 
         pageBatch.pages.sort((a, b) => a.url.localeCompare(b.url));
@@ -369,7 +369,7 @@ export async function POST(req: NextRequest) {
         const crawledAllSet = new Set<string>([...existingCrawledUrls, ...newCrawledUrls]);
         nextRemainingPageUrls = pageBatch.remainingPageUrls
           .filter((u) => !crawledAllSet.has(u))
-          .slice(0, 180);
+          .slice(0, 250);
       }
 
       const elapsedMs = Date.now() - batchStartMs;
@@ -406,12 +406,13 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    // 1. Hĺbkové prehľadanie webu obce (až 110 podstránok a 1500 dokumentov s rozumným časovým limitom)
+    // 1. Hĺbkové prehľadanie webu obce (až 260 podstránok a 2500 dokumentov s Keep-Alive a bez multimediálnych príloh)
+    const crawlStartMs = Date.now();
     const crawl = await crawlMunicipalWebsite(urlCheck.normalizedUrl, {
-      maxPages: 110,
-      maxDocs: 1500,
-      timeBudgetMs: 22000,
-      concurrency: 5,
+      maxPages: 260,
+      maxDocs: 2500,
+      timeBudgetMs: 30000,
+      concurrency: 6,
     });
 
     if (!crawl.reachable || crawl.pages.length === 0) {
@@ -558,7 +559,9 @@ export async function POST(req: NextRequest) {
       return scoreTarget(b) - scoreTarget(a) || a.docUrl.localeCompare(b.docUrl);
     });
 
-    const batchRes = await analyzeDocumentTargetsBatch(eligibleTargets, 80, 28000);
+    const crawlElapsedMs = Date.now() - crawlStartMs;
+    const initialDocBudgetMs = Math.max(12000, 50000 - crawlElapsedMs);
+    const batchRes = await analyzeDocumentTargetsBatch(eligibleTargets, 55, initialDocBudgetMs);
     incidents.push(...batchRes.incidents);
     skippedPreGdprCount += batchRes.skippedPreGdprCount;
 
@@ -571,7 +574,7 @@ export async function POST(req: NextRequest) {
       ? "STREDNÉ RIZIKO"
       : "NÍZKE RIZIKO";
 
-    const remainingPageUrls = (crawl.remainingQueue || []).map((q) => q.url).slice(0, 180);
+    const remainingPageUrls = (crawl.remainingQueue || []).map((q) => q.url).slice(0, 250);
     const knownDocUrls = crawl.documents.map((d) => d.docUrl);
 
     const summary: GdprScanSummary = {

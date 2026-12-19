@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useRef } from "react";
 import Link from "next/link";
 import StudioOutreachPanel from "@/components/StudioOutreachPanel";
 import StudioInboxPanel from "@/components/StudioInboxPanel";
@@ -138,6 +138,8 @@ export default function FestivoStudioPage() {
   const [gdprUrl, setGdprUrl] = useState("https://www.trstin.sk");
   const [gdprScanning, setGdprScanning] = useState(false);
   const [gdprContinuing, setGdprContinuing] = useState(false);
+  const [gdprAutoRunning, setGdprAutoRunning] = useState(false);
+  const gdprAutoStopRef = useRef(false);
   const [gdprSummary, setGdprSummary] = useState<GdprScanSummary | null>(null);
   const [gdprPrintMode, setGdprPrintMode] = useState(false);
 
@@ -362,6 +364,89 @@ export default function FestivoStudioPage() {
     }
   };
 
+  const runSingleGdprBatch = async (
+    currentSummary: GdprScanSummary
+  ): Promise<GdprScanSummary | null> => {
+    const res = await fetch("/api/gdpr-scan", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        action: "CONTINUE_BATCH",
+        websiteUrl: currentSummary.websiteUrl,
+        remainingDocTargets: currentSummary.remainingDocTargets || [],
+        remainingPageUrls: currentSummary.remainingPageUrls || [],
+        crawledUrls: currentSummary.crawledUrls || [],
+        knownDocUrls: currentSummary.knownDocUrls || [],
+        maxBatch: 80,
+      }),
+    });
+    const data = await res.json();
+    if (res.ok && data.success) {
+      const nextHasDpo = currentSummary.hasDpoContact || Boolean(data.extraDpoFound);
+      const nextHasGdprPage = currentSummary.hasGdprPage || Boolean(data.extraGdprPageFound);
+
+      let baseIncidents = currentSummary.incidents;
+      if (!currentSummary.hasDpoContact && data.extraDpoFound) {
+        baseIncidents = baseIncidents.filter(
+          (i) => !i.incidentType.includes("Zodpovednú osobu (DPO)")
+        );
+      }
+      if (!currentSummary.hasGdprPage && data.extraGdprPageFound) {
+        baseIncidents = baseIncidents.filter(
+          (i) => !i.incidentType.includes("informačné povinnosti prevádzkovateľa")
+        );
+      }
+
+      const mergedIncidents: GdprIncident[] = [
+        ...baseIncidents,
+        ...(data.batchIncidents || []),
+      ];
+      const hasCritical = mergedIncidents.some((i) => i.severity === "critical");
+      const hasHigh = mergedIncidents.some((i) => i.severity === "high");
+      const nextRisk: GdprScanSummary["riskLevel"] = hasCritical
+        ? "VYSOKÉ RIZIKO"
+        : hasHigh || mergedIncidents.length >= 2
+        ? "STREDNÉ RIZIKO"
+        : "NÍZKE RIZIKO";
+
+      const mergedCrawledUrls = Array.from(
+        new Set([...(currentSummary.crawledUrls || []), ...(data.newCrawledUrls || [])])
+      );
+      const mergedKnownDocUrls = Array.from(
+        new Set([...(currentSummary.knownDocUrls || []), ...(data.newKnownDocUrls || [])])
+      );
+
+      const updated: GdprScanSummary = {
+        ...currentSummary,
+        pagesScanned: currentSummary.pagesScanned + (data.pagesScannedDelta || 0),
+        totalDocsFound: (currentSummary.totalDocsFound || 0) + (data.totalDocsFoundDelta || 0),
+        crawledUrls: mergedCrawledUrls,
+        knownDocUrls: mergedKnownDocUrls,
+        hasDpoContact: nextHasDpo,
+        dpoEvidenceUrl: currentSummary.dpoEvidenceUrl || data.extraDpoEvidenceUrl || "",
+        hasGdprPage: nextHasGdprPage,
+        pdfsScanned: currentSummary.pdfsScanned + (data.pdfsScanned || 0),
+        officeDocsScanned:
+          (currentSummary.officeDocsScanned || 0) + (data.officeDocsScanned || 0),
+        preGdprCriticalDocsChecked:
+          (currentSummary.preGdprCriticalDocsChecked || 0) +
+          (data.preGdprCriticalDocsChecked || 0),
+        skippedPreGdprCount:
+          (currentSummary.skippedPreGdprCount || 0) + (data.skippedPreGdprCount || 0),
+        remainingDocTargets: data.remainingDocTargets || [],
+        remainingDocsCount: data.remainingDocsCount ?? 0,
+        remainingPageUrls: data.remainingPageUrls || [],
+        remainingPagesCount: data.remainingPagesCount ?? 0,
+        riskLevel: nextRisk,
+        incidents: mergedIncidents,
+      };
+      setGdprSummary(updated);
+      return updated;
+    }
+    alert(data?.error || "Doskenovanie ďalšej dávky sa nepodarilo.");
+    return null;
+  };
+
   const handleContinueGdprBatch = async () => {
     if (
       !gdprSummary ||
@@ -371,86 +456,46 @@ export default function FestivoStudioPage() {
     }
     setGdprContinuing(true);
     try {
-      const res = await fetch("/api/gdpr-scan", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          action: "CONTINUE_BATCH",
-          websiteUrl: gdprSummary.websiteUrl,
-          remainingDocTargets: gdprSummary.remainingDocTargets || [],
-          remainingPageUrls: gdprSummary.remainingPageUrls || [],
-          crawledUrls: gdprSummary.crawledUrls || [],
-          knownDocUrls: gdprSummary.knownDocUrls || [],
-          maxBatch: 80,
-        }),
-      });
-      const data = await res.json();
-      if (res.ok && data.success) {
-        const nextHasDpo = gdprSummary.hasDpoContact || Boolean(data.extraDpoFound);
-        const nextHasGdprPage = gdprSummary.hasGdprPage || Boolean(data.extraGdprPageFound);
-
-        let baseIncidents = gdprSummary.incidents;
-        if (!gdprSummary.hasDpoContact && data.extraDpoFound) {
-          baseIncidents = baseIncidents.filter(
-            (i) => !i.incidentType.includes("Zodpovednú osobu (DPO)")
-          );
-        }
-        if (!gdprSummary.hasGdprPage && data.extraGdprPageFound) {
-          baseIncidents = baseIncidents.filter(
-            (i) => !i.incidentType.includes("informačné povinnosti prevádzkovateľa")
-          );
-        }
-
-        const mergedIncidents: GdprIncident[] = [
-          ...baseIncidents,
-          ...(data.batchIncidents || []),
-        ];
-        const hasCritical = mergedIncidents.some((i) => i.severity === "critical");
-        const hasHigh = mergedIncidents.some((i) => i.severity === "high");
-        const nextRisk: GdprScanSummary["riskLevel"] = hasCritical
-          ? "VYSOKÉ RIZIKO"
-          : hasHigh || mergedIncidents.length >= 2
-          ? "STREDNÉ RIZIKO"
-          : "NÍZKE RIZIKO";
-
-        const mergedCrawledUrls = Array.from(
-          new Set([...(gdprSummary.crawledUrls || []), ...(data.newCrawledUrls || [])])
-        );
-        const mergedKnownDocUrls = Array.from(
-          new Set([...(gdprSummary.knownDocUrls || []), ...(data.newKnownDocUrls || [])])
-        );
-
-        setGdprSummary({
-          ...gdprSummary,
-          pagesScanned: gdprSummary.pagesScanned + (data.pagesScannedDelta || 0),
-          totalDocsFound: (gdprSummary.totalDocsFound || 0) + (data.totalDocsFoundDelta || 0),
-          crawledUrls: mergedCrawledUrls,
-          knownDocUrls: mergedKnownDocUrls,
-          hasDpoContact: nextHasDpo,
-          dpoEvidenceUrl: gdprSummary.dpoEvidenceUrl || data.extraDpoEvidenceUrl || "",
-          hasGdprPage: nextHasGdprPage,
-          pdfsScanned: gdprSummary.pdfsScanned + (data.pdfsScanned || 0),
-          officeDocsScanned:
-            (gdprSummary.officeDocsScanned || 0) + (data.officeDocsScanned || 0),
-          preGdprCriticalDocsChecked:
-            (gdprSummary.preGdprCriticalDocsChecked || 0) +
-            (data.preGdprCriticalDocsChecked || 0),
-          skippedPreGdprCount:
-            (gdprSummary.skippedPreGdprCount || 0) + (data.skippedPreGdprCount || 0),
-          remainingDocTargets: data.remainingDocTargets || [],
-          remainingDocsCount: data.remainingDocsCount ?? 0,
-          remainingPageUrls: data.remainingPageUrls || [],
-          remainingPagesCount: data.remainingPagesCount ?? 0,
-          riskLevel: nextRisk,
-          incidents: mergedIncidents,
-        });
-      } else {
-        alert(data?.error || "Doskenovanie ďalšej dávky sa nepodarilo.");
-      }
+      await runSingleGdprBatch(gdprSummary);
     } catch {
       alert("Nastala chyba spojenia pri doskenovaní ďalšej dávky.");
     } finally {
       setGdprContinuing(false);
+    }
+  };
+
+  const handleAutoContinueAllGdprBatches = async () => {
+    if (gdprAutoRunning) {
+      gdprAutoStopRef.current = true;
+      return;
+    }
+    if (
+      !gdprSummary ||
+      (!gdprSummary.remainingDocTargets?.length && !gdprSummary.remainingPageUrls?.length)
+    ) {
+      return;
+    }
+    gdprAutoStopRef.current = false;
+    setGdprAutoRunning(true);
+    setGdprContinuing(true);
+    try {
+      let current: GdprScanSummary | null = gdprSummary;
+      for (let step = 0; step < 25; step++) {
+        if (gdprAutoStopRef.current || !current) break;
+        const hasMoreDocs = (current.remainingDocsCount || 0) > 0;
+        const hasMorePages = (current.remainingPagesCount || 0) > 0;
+        if (!hasMoreDocs && !hasMorePages) break;
+
+        const next = await runSingleGdprBatch(current);
+        if (!next) break;
+        current = next;
+      }
+    } catch {
+      alert("Nastala chyba spojenia pri automatickom doskenovaní.");
+    } finally {
+      setGdprAutoRunning(false);
+      setGdprContinuing(false);
+      gdprAutoStopRef.current = false;
     }
   };
 
@@ -1441,16 +1486,31 @@ export default function FestivoStudioPage() {
                         analýzu (HTML / PDF / DOCX / DOC / RTF). Kliknutím doskenujete ďalšiu dávku
                         do toho istého protokolu.
                       </div>
-                      <button
-                        type="button"
-                        disabled={gdprContinuing}
-                        onClick={handleContinueGdprBatch}
-                        className="px-4 py-2 rounded-xl bg-indigo-500 hover:bg-indigo-400 text-white font-extrabold text-xs cursor-pointer disabled:opacity-60 shrink-0"
-                      >
-                        {gdprContinuing
-                          ? "⏳ Doskenúvam ďalšiu dávku..."
-                          : `➕ Doskenovať ďalšiu dávku (zostáva ${gdprSummary.remainingPagesCount || 0} podstránok a ${gdprSummary.remainingDocsCount || 0} dokumentov)`}
-                      </button>
+                      <div className="flex flex-wrap items-center gap-2 shrink-0">
+                        <button
+                          type="button"
+                          disabled={gdprContinuing || gdprAutoRunning}
+                          onClick={handleContinueGdprBatch}
+                          className="px-4 py-2 rounded-xl bg-indigo-500 hover:bg-indigo-400 text-white font-extrabold text-xs cursor-pointer disabled:opacity-60"
+                        >
+                          {gdprContinuing && !gdprAutoRunning
+                            ? "⏳ Doskenúvam dávku..."
+                            : `➕ Doskenovať 1 dávku`}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={handleAutoContinueAllGdprBatches}
+                          className={`px-4 py-2 rounded-xl font-extrabold text-xs cursor-pointer ${
+                            gdprAutoRunning
+                              ? "bg-rose-600 hover:bg-rose-500 text-white"
+                              : "bg-teal-500 hover:bg-teal-400 text-slate-950"
+                          }`}
+                        >
+                          {gdprAutoRunning
+                            ? "⏹ Zastaviť automatické doskenovanie"
+                            : "🚀 Doskenovať všetko automaticky (100 %)"}
+                        </button>
+                      </div>
                     </div>
                   )}
 

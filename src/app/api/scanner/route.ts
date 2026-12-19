@@ -35,12 +35,12 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    // 1. Hĺbkové prehľadanie celého webu obce (až 60 podstránok, sitemapa, registre, až 600 dokumentov)
+    // 1. Hĺbkové prehľadanie celého webu obce (až 250 podstránok, sitemapa, registre, až 2000 dokumentov)
     const crawl = await crawlMunicipalWebsite(urlCheck.normalizedUrl, {
-      maxPages: 60,
-      maxDocs: 600,
-      timeBudgetMs: 22000,
-      concurrency: 5,
+      maxPages: 250,
+      maxDocs: 2000,
+      timeBudgetMs: 32000,
+      concurrency: 6,
     });
 
     if (!crawl.reachable || crawl.pages.length === 0) {
