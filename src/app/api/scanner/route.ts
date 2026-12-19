@@ -1,14 +1,10 @@
 import { NextRequest, NextResponse } from "next/server";
 import { saveFestivoJsonItem } from "@/lib/festivoStorage";
 import { sendOutboundFestivoEmail } from "@/lib/festivoOutreach";
-import {
-  MUNICIPAL_CHECKLIST,
-  LEGISLATION_LAST_REVIEWED,
-  ChecklistItemStatus,
-} from "@/lib/municipalChecklist";
+import { LEGISLATION_LAST_REVIEWED } from "@/lib/municipalChecklist";
 import { validatePublicTargetUrl } from "@/lib/security";
-import { crawlMunicipalWebsite, smartHttpGet } from "@/lib/municipalCrawler";
-import { extractFullPdfText } from "@/lib/pdfExtractor";
+import { crawlMunicipalWebsite } from "@/lib/municipalCrawler";
+import { evaluateMunicipalCompliance } from "@/lib/municipalComplianceEvaluator";
 import { requireStudioAuth } from "@/lib/studioAuth";
 
 export const dynamic = "force-dynamic";
@@ -35,11 +31,12 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    // 1. Šetrné hĺbkové prehľadanie celého webu obce (až 150 podstránok, sitemapa, registre, až 2000 dokumentov)
+    // 1. Šetrné hĺbkové prehľadanie predpisov webu obce (režim compliance: VZN, smernice, PHSR, KPSS, Štatút, GDPR, prístupnosť)
     const crawl = await crawlMunicipalWebsite(urlCheck.normalizedUrl, {
-      maxPages: 150,
+      maxPages: 140,
       maxDocs: 2000,
-      timeBudgetMs: 34000,
+      focusMode: "compliance",
+      timeBudgetMs: 30000,
       concurrency: 3,
     });
 
@@ -52,126 +49,41 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    // 2. Ak má obec na webe VZN alebo Smernice s nejasným názvom (napr. len "VZN 101/2025"),
-    // stiahneme samotné PDF a prečítame jeho nadpis zvnútra!
-    const opaqueVznOrDirectives = crawl.documents
-      .filter(
-        (d) =>
-          /(vzn|smernic|poriadok|zasad)/i.test(`${d.label} ${d.foundOnPage}`) &&
-          d.label.length < 28
-      )
-      .slice(0, 8);
+    // 2. Presné deterministické vyhodnotenie predpisov + výber najnovšej verzie + kontrola aktuálnosti PDF
+    const checklistResults = await evaluateMunicipalCompliance(crawl);
 
-    const enrichedDocs = new Map<string, string>();
-    for (let i = 0; i < opaqueVznOrDirectives.length; i += 3) {
-      const slice = opaqueVznOrDirectives.slice(i, i + 3);
-      await Promise.all(
-        slice.map(async (doc) => {
-          const res = await smartHttpGet(doc.docUrl, 6000, 5 * 1024 * 1024);
-          if (!res) return;
-          if (
-            res.contentType.toLowerCase().includes("pdf") ||
-            res.buffer.slice(0, 5).toString("latin1") === "%PDF-"
-          ) {
-            const parsed = extractFullPdfText(res.buffer);
-            if (parsed.text.length > 15) {
-              enrichedDocs.set(doc.docUrl, parsed.text.slice(0, 1500));
-            }
-          }
-        })
-      );
-    }
-
-    // 3. Presné priradenie nálezov ku každej položke legislatívneho checklistu (vrátane dôkazného URL linku!)
-    const checklistResults = MUNICIPAL_CHECKLIST.map((item) => {
-      let evidenceUrl = "";
-      let evidenceLabel = "";
-
-      // A1) Najprv hľadáme priamo v presnom názve dokumentu a v texte PDF (bez okolitého riadku tabuľky)
-      for (const doc of crawl.documents) {
-        const insidePdfText = enrichedDocs.get(doc.docUrl) || "";
-        const exactDocHaystack = `${doc.label} ${insidePdfText}`.toLowerCase();
-        const hit = item.keywords.find((kw) => exactDocHaystack.includes(kw.toLowerCase()));
-        if (hit) {
-          evidenceUrl = doc.docUrl;
-          evidenceLabel =
-            insidePdfText && doc.label.length < 25
-              ? `${doc.label} (${insidePdfText.slice(0, 90)}...)`
-              : doc.label.slice(0, 110);
-          break;
-        }
-      }
-
-      // A2) Ak má príloha len všeobecný názov (napr. "Stiahnuť PDF"), skontrolujeme aj okolitý kontext riadku
-      if (!evidenceUrl) {
-        for (const doc of crawl.documents) {
-          if (doc.label.length >= 32) continue;
-          const contextHaystack = `${doc.label} ${doc.contextText}`.toLowerCase();
-          const hit = item.keywords.find((kw) => contextHaystack.includes(kw.toLowerCase()));
-          if (hit) {
-            evidenceUrl = doc.docUrl;
-            evidenceLabel = `${doc.label} (${doc.contextText.slice(0, 85)}...)`;
-            break;
-          }
-        }
-      }
-
-      // B) Ak sa nenašlo v PDF prílohe, hľadáme v plnom texte a HTML všetkých prehľadaných podstránok
-      if (!evidenceUrl) {
-        for (const pg of crawl.pages) {
-          const pageHaystack = `${pg.title} ${pg.url} ${pg.text} ${pg.html.slice(0, 15000)}`.toLowerCase();
-          const hit = item.keywords.find((kw) => pageHaystack.includes(kw.toLowerCase()));
-          if (hit) {
-            evidenceUrl = pg.url;
-            evidenceLabel = `${pg.title} (nájdené: „${hit}“)`;
-            break;
-          }
-        }
-      }
-
-      // Špeciálna kontrola zastaranej terminológie VO (zákazky s nízkou hodnotou pred novelou 1. 8. 2024)
-      let outdatedNote = "";
-      if (item.id === "smernica-vo-50k") {
-        const hasOldVoTerm = crawl.pages.some((p) =>
-          p.text.toLowerCase().includes("zákazkách s nízkou hodnotou") ||
-          p.text.toLowerCase().includes("zákazky s nízkou hodnotou")
-        );
-        if (hasOldVoTerm && !evidenceUrl) {
-          outdatedNote =
-            "Pozor: Na webe sa používa starý pojem „zákazky s nízkou hodnotou“ (zrušený novelou ZVO od 1. 8. 2024 – po novom zákazky malého rozsahu do 50 000 €).";
-        }
-      }
-
-      const status: ChecklistItemStatus = evidenceUrl ? "found_on_web" : "not_found_on_web";
-
-      return {
-        id: item.id,
-        category: item.category,
-        title: item.title,
-        lawReference: item.lawReference,
-        mustPublishOnWeb: item.mustPublishOnWeb,
-        publicationNote: outdatedNote || item.publicationNote,
-        status,
-        evidenceUrl,
-        evidenceLabel,
-        generatorDocType: item.generatorDocType,
-      };
-    });
-
-    // Skóre sa primárne počíta z povinne zverejňovaných položiek na webe + nájdených interných smerníc
+    // 3. Štatistiky a skóre (aktuálne = 1.0, zastarané = 0.5, nenájdené = 0.0)
     const mandatoryWebItems = checklistResults.filter((c) => c.mustPublishOnWeb);
-    const mandatoryFound = mandatoryWebItems.filter((c) => c.status === "found_on_web").length;
-    const totalFound = checklistResults.filter((c) => c.status === "found_on_web").length;
+    const mandatoryCurrentCount = mandatoryWebItems.filter(
+      (c) => c.status === "found_on_web" || c.status === "verified_from_attachment"
+    ).length;
+    const mandatoryOutdatedCount = mandatoryWebItems.filter(
+      (c) => c.status === "outdated_on_web"
+    ).length;
+    const mandatoryMissingCount = mandatoryWebItems.filter(
+      (c) => c.status === "not_found_on_web"
+    ).length;
+
+    const outdatedAllItems = checklistResults.filter((c) => c.status === "outdated_on_web");
+    const currentCount = checklistResults.filter(
+      (c) => c.status === "found_on_web" || c.status === "verified_from_attachment"
+    ).length;
     const score =
       mandatoryWebItems.length > 0
-        ? Math.min(100, Math.round((mandatoryFound / mandatoryWebItems.length) * 100))
+        ? Math.min(
+            100,
+            Math.round(
+              ((mandatoryCurrentCount + 0.5 * mandatoryOutdatedCount) / mandatoryWebItems.length) *
+                100
+            )
+          )
         : 0;
 
     const missingMandatoryWeb = checklistResults.filter(
       (c) => c.mustPublishOnWeb && c.status === "not_found_on_web"
     );
 
-    const generatedSubject = `Prehľad povinných VZN, smernice o VO (limit 50 000 €) a webu – ${municipalityName}`;
+    const generatedSubject = `Prehľad povinných VZN, aktuálnosti predpisov a webu – ${municipalityName}`;
 
     const generatedBody = `Vážený ${mayorName},
 
@@ -180,13 +92,23 @@ dovoľte mi krátko sa Vám ozvať ako kolega z praxe verejnej správy. Niekoľk
 Dnes túto prax zo samosprávy spájam s AI agentmi v projekte FESTIVO.SK (https://festivo.sk), kde pomáhame starostom a úradom zbaviť sa byrokracie a zautomatizovať procesy.
 
 Náš automat prešiel ${crawl.pages.length} podstránok a ${crawl.documents.length} dokumentov na webovom sídle ${municipalityName} (${crawl.rootUrl}):
-• Povinne zverejňované oblasti na webe: overených ${mandatoryFound} z ${mandatoryWebItems.length} položiek (celkovo nájdených ${totalFound} z ${checklistResults.length} sledovaných predpisov).
+• Povinne zverejňované oblasti na webe: ${mandatoryCurrentCount} aktuálnych, ${mandatoryOutdatedCount} zastaraných na aktualizáciu a ${mandatoryMissingCount} nenájdených (z ${mandatoryWebItems.length} povinných položiek).
+${
+  outdatedAllItems.length > 0
+    ? `• Predpisy na webe, ktoré sú zastarané a vyžadujú aktualizáciu:\n${outdatedAllItems
+        .map(
+          (o) =>
+            `  – ${o.title}${o.detectedPeriod ? ` (${o.detectedPeriod})` : o.detectedYear ? ` (rok ${o.detectedYear})` : ""}: ${o.actualityWarning}`
+        )
+        .join("\n")}`
+    : "• Pri overených predpisoch neboli na základe názvu a textu zistené zjavné zastarané ročníky."
+}
 ${
   missingMandatoryWeb.length > 0
-    ? `• Oblasti, ktoré na webe neboli nájdené: ${missingMandatoryWeb
+    ? `• Povinné oblasti, ktoré na webe neboli nájdené: ${missingMandatoryWeb
         .map((m) => m.title)
         .join("; ")}.`
-    : "• Povinne zverejňované sekcie sú na webe prítomné – odporúčame preveriť ich obsahový súlad s novelami zákonov a aktualizovať interné smernice."
+    : "• Povinne zverejňované sekcie sú na webe prítomné."
 }
 
 Ako Vám vieme pomôcť:
@@ -216,7 +138,7 @@ Web: https://festivo.sk`;
       }
     }
 
-    const crawledPageUrls = crawl.pages.map((p) => p.url);
+    const crawledPageUrls = [...crawl.pages].map((p) => p.url).sort((a, b) => a.localeCompare(b));
 
     const { savedToSupabase } = await saveFestivoJsonItem("festivo_scans.json", {
       id: crypto.randomUUID(),
@@ -229,6 +151,9 @@ Web: https://festivo.sk`;
       mayorName,
       mayorEmail,
       score,
+      outdatedCount: outdatedAllItems.length,
+      currentCount,
+      missingMandatoryCount: mandatoryMissingCount,
       checklistResults,
       generatedSubject,
       emailSent,
@@ -243,6 +168,10 @@ Web: https://festivo.sk`;
       crawledSubpages: crawledPageUrls,
       fetchReachable: true,
       score,
+      outdatedCount: outdatedAllItems.length,
+      currentCount,
+      missingMandatoryCount: mandatoryMissingCount,
+      throttledByTargetServer: Boolean(crawl.throttledByTargetServer),
       legislationReviewed: LEGISLATION_LAST_REVIEWED,
       checklistResults,
       generatedSubject,

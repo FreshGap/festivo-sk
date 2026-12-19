@@ -2,6 +2,7 @@ import type { MunicipalDocType } from "./municipalDocumentGenerator";
 
 export type ChecklistItemStatus =
   | "found_on_web"
+  | "outdated_on_web"
   | "verified_from_attachment"
   | "not_found_on_web";
 
@@ -77,6 +78,8 @@ export const MUNICIPAL_CHECKLIST: MunicipalChecklistItem[] = [
       "úhradách za sociálne",
       "opatrovateľskej službe",
       "opatrovateľská služba",
+      "úhrade za opatrovateľskú službu",
+      "socialnych sluzbach",
     ],
   },
   {
@@ -108,6 +111,9 @@ export const MUNICIPAL_CHECKLIST: MunicipalChecklistItem[] = [
       "ochrane verejnej zelene",
       "času predaja v obchode",
       "čase predaja v obchode",
+      "pravidlách času predaja",
+      "pravidlach casu predaja",
+      "čase prevádzky služieb",
       "prevádzkovom čase",
     ],
   },
@@ -213,6 +219,8 @@ export const MUNICIPAL_CHECKLIST: MunicipalChecklistItem[] = [
     generatorDocType: "vzn-byty",
     keywords: [
       "prideľovaní nájomných bytov",
+      "nakladaní s nájomnými bytmi",
+      "pridelovani najomnych bytov",
       "nájomných bytov",
       "obecné nájomné byty",
       "šfrb",
@@ -327,6 +335,8 @@ export const MUNICIPAL_CHECKLIST: MunicipalChecklistItem[] = [
       "vybavovaní sťažností",
       "protispoločenskej činnosti",
       "oznamovateľov protispoločenskej",
+      "kriminality alebo inej protispoločenskej činnosti",
+      "oznamovaní protispoločenskej činnosti",
     ],
   },
   {
@@ -366,6 +376,10 @@ export const MUNICIPAL_CHECKLIST: MunicipalChecklistItem[] = [
       "zmluvy faktúry objednávky",
       "zmluvy, faktúry",
       "povinne-zverejnovanie/zmluvy",
+      "zverejnovanie/zmluvy",
+      "zverejňovanie zmlúv",
+      "/zmluvy",
+      "crz.gov.sk",
       "samospravaonline.sk",
       "centrálny register zmlúv",
     ],

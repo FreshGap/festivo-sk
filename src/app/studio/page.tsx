@@ -35,6 +35,9 @@ interface ChecklistResultItem {
   status: ChecklistItemStatus;
   evidenceUrl?: string;
   evidenceLabel?: string;
+  detectedYear?: number | null;
+  detectedPeriod?: string | null;
+  actualityWarning?: string;
   generatorDocType?: MunicipalDocType;
 }
 
@@ -46,6 +49,10 @@ interface ScanResult {
   crawledSubpages?: string[];
   fetchReachable: boolean;
   score: number;
+  outdatedCount?: number;
+  currentCount?: number;
+  missingMandatoryCount?: number;
+  throttledByTargetServer?: boolean;
   legislationReviewed?: string;
   checklistResults: ChecklistResultItem[];
   generatedSubject: string;
@@ -334,7 +341,11 @@ export default function FestivoStudioPage() {
       const data = await res.json();
       if (res.ok) {
         setScanResult(data);
+      } else {
+        alert(data?.error || "AI Diagnostiku obce sa nepodarilo spustiť.");
       }
+    } catch {
+      alert("Nastala chyba spojenia pri spúšťaní AI Diagnostiky obce.");
     } finally {
       setScanning(false);
     }
@@ -562,12 +573,25 @@ export default function FestivoStudioPage() {
     const updated = scanResult.checklistResults.map((item) =>
       item.id === itemId ? { ...item, status: newStatus } : item
     );
-    const verifiedCount = updated.filter((i) => i.status !== "not_found_on_web").length;
-    const newScore = Math.min(100, Math.round((verifiedCount / updated.length) * 100));
+    const mandatoryItems = updated.filter((i) => i.mustPublishOnWeb);
+    const mandCurrent = mandatoryItems.filter(
+      (i) => i.status === "found_on_web" || i.status === "verified_from_attachment"
+    ).length;
+    const mandOutdated = mandatoryItems.filter((i) => i.status === "outdated_on_web").length;
+    const mandMissing = mandatoryItems.filter((i) => i.status === "not_found_on_web").length;
+    const newScore =
+      mandatoryItems.length > 0
+        ? Math.min(100, Math.round(((mandCurrent + 0.5 * mandOutdated) / mandatoryItems.length) * 100))
+        : 0;
     setScanResult({
       ...scanResult,
       checklistResults: updated,
       score: newScore,
+      outdatedCount: updated.filter((i) => i.status === "outdated_on_web").length,
+      currentCount: updated.filter(
+        (i) => i.status === "found_on_web" || i.status === "verified_from_attachment"
+      ).length,
+      missingMandatoryCount: mandMissing,
     });
   };
 
@@ -1112,6 +1136,43 @@ export default function FestivoStudioPage() {
                         </div>
                       </div>
 
+                      {scanResult.throttledByTargetServer && (
+                        <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/30 text-[11px] text-amber-200 print:text-amber-900 print:bg-amber-50">
+                          ℹ️ Web obce má zapnutú ochranu proti rýchlemu sťahovaniu – skener automaticky znížil rýchlosť, aby predišiel zablokovaniu.
+                        </div>
+                      )}
+
+                      <div className="grid grid-cols-3 gap-3 text-xs">
+                        <div className="p-3 rounded-2xl bg-emerald-500/10 border border-emerald-500/30 text-emerald-200 print:bg-emerald-50 print:text-emerald-900">
+                          <span className="opacity-75 block text-[11px]">✅ Aktuálne na webe</span>
+                          <strong className="text-lg font-extrabold">
+                            {scanResult.currentCount ??
+                              scanResult.checklistResults.filter(
+                                (i) =>
+                                  i.status === "found_on_web" ||
+                                  i.status === "verified_from_attachment"
+                              ).length}
+                          </strong>
+                        </div>
+                        <div className="p-3 rounded-2xl bg-orange-500/10 border border-orange-500/30 text-orange-200 print:bg-orange-50 print:text-orange-900">
+                          <span className="opacity-75 block text-[11px]">⏳ Zastarané / Na aktualizáciu</span>
+                          <strong className="text-lg font-extrabold">
+                            {scanResult.outdatedCount ??
+                              scanResult.checklistResults.filter((i) => i.status === "outdated_on_web")
+                                .length}
+                          </strong>
+                        </div>
+                        <div className="p-3 rounded-2xl bg-amber-500/10 border border-amber-500/30 text-amber-200 print:bg-amber-50 print:text-amber-900">
+                          <span className="opacity-75 block text-[11px]">⚠️ Nenájdené (povinné na webe)</span>
+                          <strong className="text-lg font-extrabold">
+                            {scanResult.missingMandatoryCount ??
+                              scanResult.checklistResults.filter(
+                                (i) => i.mustPublishOnWeb && i.status === "not_found_on_web"
+                              ).length}
+                          </strong>
+                        </div>
+                      </div>
+
                       <div className="space-y-6">
                         {categoriesOrder.map((catKey) => {
                           const catItems = scanResult.checklistResults.filter(
@@ -1142,81 +1203,117 @@ export default function FestivoStudioPage() {
                                         <span>•</span>
                                         <span>{item.publicationNote}</span>
                                       </div>
-                                      {item.evidenceUrl && (
-                                        <div className="mt-1 text-[11px] text-emerald-300 print:text-emerald-800">
-                                          🔗 Nájdené:{" "}
-                                          <a
-                                            href={item.evidenceUrl}
-                                            target="_blank"
-                                            rel="noreferrer"
-                                            className="underline font-semibold break-all"
+                                        {item.evidenceUrl && (
+                                          <div
+                                            className={`mt-1 text-[11px] ${
+                                              item.status === "outdated_on_web"
+                                                ? "text-orange-300 print:text-orange-800"
+                                                : "text-emerald-300 print:text-emerald-800"
+                                            }`}
                                           >
-                                            {item.evidenceLabel || item.evidenceUrl}
-                                          </a>
-                                        </div>
-                                      )}
-                                    </div>
+                                            🔗 Nájdené:{" "}
+                                            <a
+                                              href={item.evidenceUrl}
+                                              target="_blank"
+                                              rel="noreferrer"
+                                              className="underline font-semibold break-all"
+                                            >
+                                              {item.evidenceLabel || item.evidenceUrl}
+                                            </a>
+                                            {(item.detectedPeriod || item.detectedYear) && (
+                                              <span className="ml-2 inline-block px-1.5 py-0.5 rounded bg-slate-800/90 text-slate-200 border border-slate-700 font-mono text-[10px] print:bg-slate-100 print:text-slate-800">
+                                                📅{" "}
+                                                {item.detectedPeriod
+                                                  ? `Obdobie ${item.detectedPeriod}`
+                                                  : `Rok ${item.detectedYear}`}
+                                              </span>
+                                            )}
+                                          </div>
+                                        )}
+                                        {item.status === "outdated_on_web" && item.actualityWarning && (
+                                          <div className="mt-1.5 p-2 rounded-lg bg-orange-500/15 border border-orange-500/35 text-[11px] text-orange-200 print:bg-orange-50 print:text-orange-900">
+                                            ⚠️ {item.actualityWarning}
+                                          </div>
+                                        )}
+                                      </div>
 
-                                    <div className="flex flex-wrap items-center gap-1.5 shrink-0">
-                                      <span
-                                        className={`px-2.5 py-1 rounded-lg font-extrabold text-[11px] ${
-                                          item.status === "found_on_web"
-                                            ? "bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 print:text-emerald-800"
-                                            : item.status === "verified_from_attachment"
-                                            ? "bg-sky-500/20 text-sky-300 border border-sky-500/40 print:text-blue-800"
-                                            : "bg-amber-500/15 text-amber-300 border border-amber-500/30 print:text-amber-800"
-                                        }`}
-                                      >
-                                        {item.status === "found_on_web" && "✅ Nájdené na webe"}
-                                        {item.status === "verified_from_attachment" &&
-                                          "📎 Overené z prílohy"}
-                                        {item.status === "not_found_on_web" &&
-                                          "⚠️ Nenájdené na vašom webe"}
-                                      </span>
+                                      <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                                        <span
+                                          className={`px-2.5 py-1 rounded-lg font-extrabold text-[11px] ${
+                                            item.status === "found_on_web"
+                                              ? "bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 print:text-emerald-800"
+                                              : item.status === "outdated_on_web"
+                                              ? "bg-orange-500/20 text-orange-300 border border-orange-500/40 print:text-orange-800"
+                                              : item.status === "verified_from_attachment"
+                                              ? "bg-sky-500/20 text-sky-300 border border-sky-500/40 print:text-blue-800"
+                                              : "bg-amber-500/15 text-amber-300 border border-amber-500/30 print:text-amber-800"
+                                          }`}
+                                        >
+                                          {item.status === "found_on_web" && "✅ Nájdené na webe"}
+                                          {item.status === "outdated_on_web" &&
+                                            "⏳ Zastarané – nutná aktualizácia"}
+                                          {item.status === "verified_from_attachment" &&
+                                            "📎 Overené z prílohy"}
+                                          {item.status === "not_found_on_web" &&
+                                            "⚠️ Nenájdené na vašom webe"}
+                                        </span>
 
-                                      <div className="flex items-center gap-1 ml-1 no-print">
-                                        {item.generatorDocType && (
+                                        <div className="flex items-center gap-1 ml-1 no-print">
+                                          {item.generatorDocType && (
+                                            <button
+                                              type="button"
+                                              onClick={() => openItemInGenerator(item.generatorDocType!)}
+                                              className="px-2.5 py-1 rounded bg-amber-400/20 hover:bg-amber-400 text-amber-300 hover:text-slate-950 border border-amber-400/40 text-[10px] font-extrabold cursor-pointer transition"
+                                              title="Otvoriť a vygenerovať tento dokument v AI Generátore"
+                                            >
+                                              📄 Vygenerovať
+                                            </button>
+                                          )}
                                           <button
                                             type="button"
-                                            onClick={() => openItemInGenerator(item.generatorDocType!)}
-                                            className="px-2.5 py-1 rounded bg-amber-400/20 hover:bg-amber-400 text-amber-300 hover:text-slate-950 border border-amber-400/40 text-[10px] font-extrabold cursor-pointer transition"
-                                            title="Otvoriť a vygenerovať tento dokument v AI Generátore"
+                                            onClick={() =>
+                                              updateChecklistStatus(item.id, "found_on_web")
+                                            }
+                                            title="Označiť ako aktuálne na webe"
+                                            className="px-2 py-1 rounded bg-slate-800 hover:bg-emerald-700 text-[10px]"
                                           >
-                                            📄 Vygenerovať
+                                            ✅
                                           </button>
-                                        )}
-                                        <button
-                                          type="button"
-                                          onClick={() =>
-                                            updateChecklistStatus(item.id, "found_on_web")
-                                          }
-                                          className="px-2 py-1 rounded bg-slate-800 hover:bg-emerald-700 text-[10px]"
-                                        >
-                                          ✅
-                                        </button>
-                                        <button
-                                          type="button"
-                                          onClick={() =>
-                                            updateChecklistStatus(
-                                              item.id,
-                                              "verified_from_attachment"
-                                            )
-                                          }
-                                          className="px-2 py-1 rounded bg-slate-800 hover:bg-sky-700 text-[10px]"
-                                        >
-                                          📎
-                                        </button>
-                                        <button
-                                          type="button"
-                                          onClick={() =>
-                                            updateChecklistStatus(item.id, "not_found_on_web")
-                                          }
-                                          className="px-2 py-1 rounded bg-slate-800 hover:bg-amber-700 text-[10px]"
-                                        >
-                                          ⚠️
-                                        </button>
+                                          <button
+                                            type="button"
+                                            onClick={() =>
+                                              updateChecklistStatus(item.id, "outdated_on_web")
+                                            }
+                                            title="Označiť ako zastarané – nutná aktualizácia"
+                                            className="px-2 py-1 rounded bg-slate-800 hover:bg-orange-700 text-[10px]"
+                                          >
+                                            ⏳
+                                          </button>
+                                          <button
+                                            type="button"
+                                            onClick={() =>
+                                              updateChecklistStatus(
+                                                item.id,
+                                                "verified_from_attachment"
+                                              )
+                                            }
+                                            title="Overené z prílohy"
+                                            className="px-2 py-1 rounded bg-slate-800 hover:bg-sky-700 text-[10px]"
+                                          >
+                                            📎
+                                          </button>
+                                          <button
+                                            type="button"
+                                            onClick={() =>
+                                              updateChecklistStatus(item.id, "not_found_on_web")
+                                            }
+                                            title="Označiť ako nenájdené na webe"
+                                            className="px-2 py-1 rounded bg-slate-800 hover:bg-amber-700 text-[10px]"
+                                          >
+                                            ⚠️
+                                          </button>
+                                        </div>
                                       </div>
-                                    </div>
                                   </div>
                                 ))}
                               </div>

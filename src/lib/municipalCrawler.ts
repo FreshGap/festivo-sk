@@ -545,9 +545,9 @@ export function inferDocumentDate(
     return { date: new Date(Date.UTC(year, month, day)), year };
   }
 
-  // 3. Číslo zmluvy / VZN / dokumentu s rokom (napr. VZN 99/2024, ZML.2014/..., /2019/, zml2018-...)
+  // 3. Číslo zmluvy / VZN / dokumentu s rokom (napr. VZN 99/2024_o, ZML.2014/..., /2019/, zml2018-...)
   const yearMatches = [
-    ...combined.matchAll(/(?:\/|zml\.?|vzn\s*č?\.?\s*\d+\/|_|-|\b)(20(?:0\d|1\d|2\d|30))\b/gi),
+    ...combined.matchAll(/(?:\/|zml\.?|vzn\s*č?\.?\s*\d+\/|_|-|(?<!\d))(20(?:0\d|1\d|2\d|30))(?!\d)/gi),
   ];
   if (yearMatches.length > 0) {
     const years = yearMatches.map((m) => parseInt(m[1], 10)).filter((y) => y >= 2000 && y <= 2030);
@@ -602,7 +602,7 @@ function compareQueueItems(
 function scoreSubpagePriority(
   urlStr: string,
   anchorText: string,
-  focusMode: "legal" | "contacts" = "legal"
+  focusMode: "legal" | "compliance" | "contacts" = "legal"
 ): number {
   const urlLower = urlStr.toLowerCase();
   const s = `${urlStr} ${anchorText}`.toLowerCase();
@@ -650,6 +650,66 @@ function scoreSubpagePriority(
     pageNum = parseInt(queryPageMatch[1], 10);
   } else if (pathPageMatch) {
     pageNum = parseInt(pathPageMatch[1], 10);
+  }
+
+  if (focusMode === "compliance") {
+    const isDetailZverComp = /\/zverejnovanie\/detail\//i.test(urlLower);
+    const isDetailNovinkaComp = /\/novinka\//i.test(urlLower);
+    const isHtmlDetailComp = /-\d+\.html(?:$|\?)/i.test(urlLower) || /zml\d{4}-|\.html\?kshow=/i.test(urlLower);
+    const isAnyDetailComp = isDetailZverComp || isDetailNovinkaComp || isHtmlDetailComp;
+
+    // 1. GDPR / DPO & Prístupnosť — absolútna priorita
+    if (/(ochrana-osobnych-udajov|gdpr|osobnyudaj|vyhlasenie-o-pristupnosti|pristupnost|slabozrak)/i.test(urlLower)) {
+      return 118;
+    }
+
+    // 2. Detailové podstránky (predpisy / VZN / strategické plány vs. individuálne zmluvy/faktúry/pozvánky)
+    if (isAnyDetailComp) {
+      if (
+        /(?:^|\/)(?:zmluv|objednav|faktur|pozvanka|zapisnic)/i.test(urlLower) ||
+        /\b(?:zamer|zámer|kupna zmluva|najomna zmluva|zmluva o dielo|pozvanka|pozvánka)\b/i.test(s)
+      ) {
+        return 10;
+      }
+      if (
+        /(vzn|nariaden|smernic|zasad|zásad|poriadok|statut|štatút|phsr|program-hospodarskeho|komunitny-plan|kpss|povodn|poziarn|registratur|uctovn|inventariz|financn|odmenovan|staznost|protispolocensk|pristupnost)/i.test(
+          s
+        )
+      ) {
+        return /(navrh|návrh)/i.test(s) ? 58 : 90;
+      }
+      return 12;
+    }
+
+    // 3. Hlavné zoznamy a sekcie predpisov, VZN, smerníc a strategických plánov
+    if (
+      /(vseobecne-zavazne-nariadenia|(?:^|\/)vzn(?:\/|$|\?)|predpis|smernic|statut|štatút|rokovaci|zasady|zásady|phsr|program-hospodarskeho|program-rozvoja|komunitny-plan|kpss|povodn|poziarn|obecne-dokumenty|\/dokumenty)/i.test(
+        urlLower
+      )
+    ) {
+      if (pageNum > 1) {
+        return pageNum <= 8 ? 112 : 25;
+      }
+      return 116;
+    }
+
+    // 4. Hlavné sekcie povinného zverejňovania (stačí 1. strana registra)
+    if (/(uradna-tabula|zverejnovanie|povinne-zverejnovanie|zmluv|faktur|objednav|obstaravan|kontrolor)/i.test(urlLower)) {
+      if (pageNum > 1) {
+        if (/(zmluv|faktur|objednav|zapisnic|uradna-tabula)/i.test(urlLower)) {
+          return 10;
+        }
+        return pageNum <= 5 ? 60 : 12;
+      }
+      return 98;
+    }
+
+    // 5. Ostatné sekcie samosprávy
+    if (/(samosprava|obecny-urad|urad|byty|pohrebisk|cintorin|odpad|socialn)/i.test(urlLower)) {
+      return 65;
+    }
+
+    return 15;
   }
 
   const inferred = inferDocumentDate(anchorText, urlStr, "");
@@ -795,7 +855,7 @@ export async function crawlMunicipalWebsite(
   options?: {
     maxPages?: number;
     maxDocs?: number;
-    focusMode?: "legal" | "contacts";
+    focusMode?: "legal" | "compliance" | "contacts";
     timeBudgetMs?: number;
     concurrency?: number;
   }
@@ -963,7 +1023,7 @@ export async function crawlMunicipalWebsite(
         const prio = scoreSubpagePriority(canonicalSubUrl, `${label} ${contextText}`, focusMode);
         enqueue(canonicalSubUrl, prio);
 
-        if (focusMode === "legal" && maxPages > 30) {
+        if ((focusMode === "legal" || focusMode === "compliance") && maxPages > 30) {
           const pagMatch = canonicalSubUrl.match(
             /^(https?:\/\/[^/]+\/(?:zverejnovanie|novinky)\/\d+\/[^/?#]+)\/(\d+)$/i
           );
@@ -980,8 +1040,14 @@ export async function crawlMunicipalWebsite(
     }
 
     // Expanzia skrytých strán paginácie (napr. ModernéObce.sk zobrazí len /2, /3 a /34)
-    if (focusMode === "legal" && maxPages > 30) {
+    if ((focusMode === "legal" || focusMode === "compliance") && maxPages > 30) {
       paginationMaxByBase.forEach((maxDetected, baseSectionUrl) => {
+        if (focusMode === "compliance") {
+          // V režime compliance expandujeme iba sekcie VZN / predpisov / smerníc / dokumentov
+          if (!/(vzn|nariaden|predpis|smernic|dokument)/i.test(baseSectionUrl)) {
+            return;
+          }
+        }
         if (maxDetected >= 4) {
           const cap = /faktur/i.test(baseSectionUrl) ? 2 : 8;
           const upper = Math.min(maxDetected, cap);
