@@ -35,12 +35,12 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    // 1. Hĺbkové prehľadanie celého webu obce (až 250 podstránok, sitemapa, registre, až 2000 dokumentov)
+    // 1. Šetrné hĺbkové prehľadanie celého webu obce (až 150 podstránok, sitemapa, registre, až 2000 dokumentov)
     const crawl = await crawlMunicipalWebsite(urlCheck.normalizedUrl, {
-      maxPages: 250,
+      maxPages: 150,
       maxDocs: 2000,
-      timeBudgetMs: 32000,
-      concurrency: 6,
+      timeBudgetMs: 34000,
+      concurrency: 3,
     });
 
     if (!crawl.reachable || crawl.pages.length === 0) {
@@ -60,24 +60,27 @@ export async function POST(req: NextRequest) {
           /(vzn|smernic|poriadok|zasad)/i.test(`${d.label} ${d.foundOnPage}`) &&
           d.label.length < 28
       )
-      .slice(0, 10);
+      .slice(0, 8);
 
     const enrichedDocs = new Map<string, string>();
-    await Promise.all(
-      opaqueVznOrDirectives.map(async (doc) => {
-        const res = await smartHttpGet(doc.docUrl, 6000, 5 * 1024 * 1024);
-        if (!res) return;
-        if (
-          res.contentType.toLowerCase().includes("pdf") ||
-          res.buffer.slice(0, 5).toString("latin1") === "%PDF-"
-        ) {
-          const parsed = extractFullPdfText(res.buffer);
-          if (parsed.text.length > 15) {
-            enrichedDocs.set(doc.docUrl, parsed.text.slice(0, 1500));
+    for (let i = 0; i < opaqueVznOrDirectives.length; i += 3) {
+      const slice = opaqueVznOrDirectives.slice(i, i + 3);
+      await Promise.all(
+        slice.map(async (doc) => {
+          const res = await smartHttpGet(doc.docUrl, 6000, 5 * 1024 * 1024);
+          if (!res) return;
+          if (
+            res.contentType.toLowerCase().includes("pdf") ||
+            res.buffer.slice(0, 5).toString("latin1") === "%PDF-"
+          ) {
+            const parsed = extractFullPdfText(res.buffer);
+            if (parsed.text.length > 15) {
+              enrichedDocs.set(doc.docUrl, parsed.text.slice(0, 1500));
+            }
           }
-        }
-      })
-    );
+        })
+      );
+    }
 
     // 3. Presné priradenie nálezov ku každej položke legislatívneho checklistu (vrátane dôkazného URL linku!)
     const checklistResults = MUNICIPAL_CHECKLIST.map((item) => {

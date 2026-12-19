@@ -34,6 +34,8 @@ export interface MunicipalCrawlResult {
   pages: DiscoveredPage[];
   documents: DiscoveredDocumentLink[];
   remainingQueue?: { url: string; priority: number }[];
+  throttledByTargetServer?: boolean;
+  failedRequestsCount?: number;
 }
 
 export function decodeHtmlEntities(str: string): string {
@@ -119,87 +121,251 @@ function isNonDocumentBinaryUrl(urlObj: URL): boolean {
   return NON_DOCUMENT_BINARY_EXT_RE.test(pathLower);
 }
 
+type CookieJar = Map<string, Map<string, string>>;
+
+interface DetailedFetchOutcome {
+  res: FetchedResource | null;
+  status: number;
+  rateLimited: boolean;
+  retryAfterMs: number;
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function storeResponseCookies(
+  jar: CookieJar | undefined,
+  hostname: string,
+  setCookieHeader: string | string[] | undefined
+): void {
+  if (!jar || !setCookieHeader) return;
+  const hostKey = stripWww(hostname);
+  let domainCookies = jar.get(hostKey);
+  if (!domainCookies) {
+    domainCookies = new Map<string, string>();
+    jar.set(hostKey, domainCookies);
+  }
+  const lines = Array.isArray(setCookieHeader) ? setCookieHeader : [setCookieHeader];
+  for (const line of lines) {
+    const firstPart = line.split(";")[0]?.trim();
+    if (!firstPart) continue;
+    const eqIdx = firstPart.indexOf("=");
+    if (eqIdx <= 0) continue;
+    const name = firstPart.slice(0, eqIdx).trim();
+    const val = firstPart.slice(eqIdx + 1).trim();
+    if (name) {
+      domainCookies.set(name, val);
+    }
+  }
+}
+
+function getCookieHeader(jar: CookieJar | undefined, hostname: string): string | undefined {
+  if (!jar) return undefined;
+  const domainCookies = jar.get(stripWww(hostname));
+  if (!domainCookies || domainCookies.size === 0) return undefined;
+  return Array.from(domainCookies.entries())
+    .map(([k, v]) => `${k}=${v}`)
+    .join("; ");
+}
+
+function parseRetryAfterMs(headerVal: string | string[] | undefined, attemptIndex: number): number {
+  const raw = Array.isArray(headerVal) ? headerVal[0] : headerVal;
+  if (raw) {
+    const secs = Number(String(raw).trim());
+    if (Number.isFinite(secs) && secs >= 0) {
+      return Math.min(8000, Math.max(1500, Math.round(secs * 1000)));
+    }
+  }
+  return attemptIndex === 0 ? 1800 : 3200;
+}
+
 /**
- * Odolný SSRF-safe HTTP/HTTPS fetcher, ktorý zvláda presmerovania, kompresiu (gzip/deflate/br),
- * persistentné Keep-Alive spojenia, neúplné SSL reťazce obecných webov aj krátke zopakovanie pri 429/502/503/504 alebo timeoute.
+ * Detailný SSRF-safe HTTP/HTTPS fetcher s podporou per-crawl CookieJar (Laravel/ModernéObce session),
+ * Retry-After backoff, čítania 404 tela (napr. robots.txt) a spoľahlivého rozpoznania rate-limitu (429/503/403).
  */
-export function smartHttpGet(
+function smartHttpGetDetailed(
   rawUrl: string,
-  timeoutMs = 7500,
-  maxBytes = 8 * 1024 * 1024,
-  redirectsLeft = 6,
-  retries = 1
-): Promise<FetchedResource | null> {
+  options?: {
+    timeoutMs?: number;
+    maxBytes?: number;
+    redirectsLeft?: number;
+    retries?: number;
+    allowErrorBody?: boolean;
+    cookieJar?: CookieJar;
+    attemptIndex?: number;
+  }
+): Promise<DetailedFetchOutcome> {
+  const timeoutMs = options?.timeoutMs ?? 7500;
+  const maxBytes = options?.maxBytes ?? 8 * 1024 * 1024;
+  const redirectsLeft = options?.redirectsLeft ?? 6;
+  const retries = options?.retries ?? 1;
+  const allowErrorBody = options?.allowErrorBody ?? false;
+  const cookieJar = options?.cookieJar;
+  const attemptIndex = options?.attemptIndex ?? 0;
+
   return new Promise((resolve) => {
-    if (redirectsLeft <= 0) return resolve(null);
+    if (redirectsLeft <= 0) {
+      return resolve({ res: null, status: 0, rateLimited: false, retryAfterMs: 0 });
+    }
 
     const check = validatePublicTargetUrl(rawUrl);
-    if (!check.valid) return resolve(null);
+    if (!check.valid) {
+      return resolve({ res: null, status: 0, rateLimited: false, retryAfterMs: 0 });
+    }
 
     const targetUrl = check.normalizedUrl;
     let parsed: URL;
     try {
       parsed = new URL(targetUrl);
     } catch {
-      return resolve(null);
+      return resolve({ res: null, status: 0, rateLimited: false, retryAfterMs: 0 });
     }
 
     let settled = false;
-    const retryOrNull = () => {
+    const retryOrFail = (status: number, rateLimited: boolean, retryAfterMs: number) => {
       if (settled) return;
       settled = true;
       if (retries > 0) {
+        const waitMs = rateLimited ? Math.max(1500, retryAfterMs) : 1200;
         setTimeout(() => {
-          resolve(smartHttpGet(targetUrl, timeoutMs, maxBytes, redirectsLeft, retries - 1));
-        }, 350);
+          resolve(
+            smartHttpGetDetailed(targetUrl, {
+              timeoutMs,
+              maxBytes,
+              redirectsLeft,
+              retries: retries - 1,
+              allowErrorBody,
+              cookieJar,
+              attemptIndex: attemptIndex + 1,
+            })
+          );
+        }, waitMs);
       } else {
-        resolve(null);
+        resolve({ res: null, status, rateLimited, retryAfterMs });
       }
     };
-    const finish = (val: FetchedResource | null) => {
+    const finish = (outcome: DetailedFetchOutcome) => {
       if (settled) return;
       settled = true;
-      resolve(val);
+      resolve(outcome);
     };
+
+    const headers: Record<string, string> = {
+      "User-Agent":
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+      Accept: "text/html,application/xhtml+xml,application/xml;q=0.9,application/pdf,*/*;q=0.8",
+      "Accept-Language": "sk-SK,sk;q=0.9,cs;q=0.8,en;q=0.6",
+      "Accept-Encoding": "gzip, deflate, br",
+      Connection: "keep-alive",
+      "Sec-Fetch-Dest": "document",
+      "Sec-Fetch-Mode": "navigate",
+      "Sec-Fetch-Site": "none",
+      "Upgrade-Insecure-Requests": "1",
+    };
+    const cookieHeader = getCookieHeader(cookieJar, parsed.hostname);
+    if (cookieHeader) {
+      headers.Cookie = cookieHeader;
+    }
 
     const lib = parsed.protocol === "https:" ? https : http;
     const req = lib.get(
       targetUrl,
       {
         agent: parsed.protocol === "https:" ? keepAliveHttpsAgent : keepAliveHttpAgent,
-        headers: {
-          "User-Agent":
-            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
-          Accept: "text/html,application/xhtml+xml,application/xml;q=0.9,application/pdf,*/*;q=0.8",
-          "Accept-Language": "sk-SK,sk;q=0.9,cs;q=0.8,en;q=0.6",
-          "Accept-Encoding": "gzip, deflate, br",
-          Connection: "keep-alive",
-        },
+        headers,
         timeout: timeoutMs,
       },
       (res) => {
         const status = res.statusCode || 0;
+        storeResponseCookies(cookieJar, parsed.hostname, res.headers["set-cookie"]);
+
         if (status >= 300 && status < 400 && res.headers.location) {
           res.resume();
           try {
             const nextHref = new URL(decodeHtmlEntities(res.headers.location), targetUrl).href;
             settled = true;
-            resolve(smartHttpGet(nextHref, timeoutMs, maxBytes, redirectsLeft - 1, retries));
+            resolve(
+              smartHttpGetDetailed(nextHref, {
+                timeoutMs,
+                maxBytes,
+                redirectsLeft: redirectsLeft - 1,
+                retries,
+                allowErrorBody,
+                cookieJar,
+                attemptIndex,
+              })
+            );
           } catch {
-            finish(null);
+            finish({ res: null, status, rateLimited: false, retryAfterMs: 0 });
           }
           return;
         }
 
-        if (status === 429 || status === 502 || status === 503 || status === 504) {
+        if (status === 429 || status === 502 || status === 503 || status === 504 || status === 408) {
+          const retryAfterMs = parseRetryAfterMs(res.headers["retry-after"], attemptIndex);
           res.resume();
-          retryOrNull();
+          retryOrFail(status, status === 429 || status === 503, retryAfterMs);
+          return;
+        }
+
+        if (status >= 400 && status < 500) {
+          if (allowErrorBody) {
+            const errChunks: Buffer[] = [];
+            let errTotal = 0;
+            let errAborted = false;
+            res.on("data", (chunk: Buffer) => {
+              errTotal += chunk.length;
+              if (errTotal > maxBytes) {
+                errAborted = true;
+                req.destroy();
+                finish({ res: null, status, rateLimited: status === 403, retryAfterMs: 0 });
+                return;
+              }
+              errChunks.push(chunk);
+            });
+            res.on("end", () => {
+              if (errAborted) return;
+              let buf: Buffer = Buffer.concat(errChunks);
+              const enc = (res.headers["content-encoding"] || "").toLowerCase();
+              try {
+                if (enc.includes("br")) buf = Buffer.from(zlib.brotliDecompressSync(buf));
+                else if (enc.includes("gzip")) buf = Buffer.from(zlib.gunzipSync(buf));
+                else if (enc.includes("deflate")) buf = Buffer.from(zlib.inflateSync(buf));
+              } catch {
+                // keep raw buffer
+              }
+              finish({
+                res: {
+                  finalUrl: targetUrl,
+                  status,
+                  contentType: String(res.headers["content-type"] || ""),
+                  contentDisposition: String(res.headers["content-disposition"] || ""),
+                  buffer: buf,
+                },
+                status,
+                rateLimited: false,
+                retryAfterMs: 0,
+              });
+            });
+            res.on("error", () =>
+              finish({ res: null, status, rateLimited: false, retryAfterMs: 0 })
+            );
+            return;
+          }
+          res.resume();
+          finish({
+            res: null,
+            status,
+            rateLimited: status === 403 && retries === 0,
+            retryAfterMs: 0,
+          });
           return;
         }
 
         if (status < 200 || status >= 400) {
           res.resume();
-          finish(null);
+          finish({ res: null, status, rateLimited: false, retryAfterMs: 0 });
           return;
         }
 
@@ -207,7 +373,7 @@ export function smartHttpGet(
         const contentLength = Number(res.headers["content-length"] || 0);
         if (contentLength > maxBytes) {
           res.destroy();
-          finish(null);
+          finish({ res: null, status, rateLimited: false, retryAfterMs: 0 });
           return;
         }
         const rawCt = String(res.headers["content-type"] || "").toLowerCase();
@@ -223,7 +389,7 @@ export function smartHttpGet(
           rawCt.startsWith("application/x-7z")
         ) {
           res.destroy();
-          finish(null);
+          finish({ res: null, status, rateLimited: false, retryAfterMs: 0 });
           return;
         }
 
@@ -236,7 +402,7 @@ export function smartHttpGet(
           if (total > maxBytes) {
             aborted = true;
             req.destroy();
-            finish(null);
+            finish({ res: null, status, rateLimited: false, retryAfterMs: 0 });
             return;
           }
           chunks.push(chunk);
@@ -259,24 +425,49 @@ export function smartHttpGet(
           }
 
           finish({
-            finalUrl: targetUrl,
+            res: {
+              finalUrl: targetUrl,
+              status,
+              contentType: String(res.headers["content-type"] || ""),
+              contentDisposition: String(res.headers["content-disposition"] || ""),
+              buffer: buf,
+            },
             status,
-            contentType: String(res.headers["content-type"] || ""),
-            contentDisposition: String(res.headers["content-disposition"] || ""),
-            buffer: buf,
+            rateLimited: false,
+            retryAfterMs: 0,
           });
         });
 
-        res.on("error", () => retryOrNull());
+        res.on("error", () => retryOrFail(0, false, 1200));
       }
     );
 
-    req.on("error", () => retryOrNull());
+    req.on("error", () => retryOrFail(0, false, 1200));
     req.on("timeout", () => {
       req.destroy();
-      retryOrNull();
+      retryOrFail(0, false, 1200);
     });
   });
+}
+
+/**
+ * Odolný SSRF-safe HTTP/HTTPS fetcher, ktorý zvláda presmerovania, kompresiu (gzip/deflate/br),
+ * persistentné Keep-Alive spojenia, neúplné SSL reťazce obecných webov aj backoff pri 429/502/503/504 alebo timeoute.
+ */
+export async function smartHttpGet(
+  rawUrl: string,
+  timeoutMs = 7500,
+  maxBytes = 8 * 1024 * 1024,
+  redirectsLeft = 6,
+  retries = 1
+): Promise<FetchedResource | null> {
+  const outcome = await smartHttpGetDetailed(rawUrl, {
+    timeoutMs,
+    maxBytes,
+    redirectsLeft,
+    retries,
+  });
+  return outcome.res;
 }
 
 export function decodeHtmlBuffer(buf: Buffer, contentType: string): string {
@@ -535,18 +726,22 @@ function scoreSubpagePriority(
     return 10;
   }
 
-  // Hlavné zoznamy a sekcie (Hubs) — najvyššia priorita
+  // Hlavné zoznamy a sekcie (Hubs) — GDPR/DPO má absolútnu prioritu č. 1!
   let score = 1;
 
-  if (
-    /(^|\/)(?:zverejnovanie|povinne-zverejnovanie|uradna-tabula)(?:\/|$)/i.test(urlLower) ||
-    /\/\d+\/zverejnovanie(?:\/|$)/i.test(urlLower) ||
-    /\/novinky\/\d+\/(?:zapisnic|uradna-tabula|vzn)/i.test(urlLower)
-  ) {
-    score = Math.max(score, 95);
+  if (/(ochrana-osobnych-udajov|gdpr|osobnyudaj|osobn[eé]\s*[uú]daje|ochrana\s*osobn|zodpovedn[aá]\s*osoba)/i.test(s)) {
+    return 115;
   }
 
-  if (/(ochrana-osobnych-udajov|gdpr|osobnyudaj|osobn[eé]\s*[uú]daje|ochrana\s*osobn|zodpovedn[aá]\s*osoba)/i.test(s)) {
+  if (
+    /(?:zverejnovanie|povinne-zverejnovanie).*?(?:zmluv|vzn|nariaden|objednav|faktur)/i.test(urlLower) ||
+    /uradna-tabula|zapisnic/i.test(urlLower) ||
+    /\/\d+\/zverejnovanie(?:\/|$)/i.test(urlLower)
+  ) {
+    score = Math.max(score, 105);
+  } else if (
+    /(^|\/)(?:zverejnovanie|povinne-zverejnovanie)(?:\/|$)/i.test(urlLower)
+  ) {
     score = Math.max(score, 90);
   }
 
@@ -586,11 +781,14 @@ function isAllowedEcosystemHost(candidateHost: string, rootBaseDomain: string): 
 }
 
 function isLikelyDuplicateHtml(a: string, b: string): boolean {
-  return Math.abs(a.length - b.length) < 300 && a.slice(0, 500) === b.slice(0, 500);
+  const ca = htmlToCleanText(a);
+  const cb = htmlToCleanText(b);
+  return Math.abs(ca.length - cb.length) < 200 && ca.slice(0, 400) === cb.slice(0, 400);
 }
 
 /**
  * Hĺbkovo prehľadá celé webové sídlo obce (vrátane podstránok, robots.txt, sitemapy, registrov a dokumentov)
+ * s izolovaným CookieJar, polite pacing, re-queue zlyhaných URL a circuit-breakerom pri rate-limite.
  */
 export async function crawlMunicipalWebsite(
   inputUrl: string,
@@ -605,8 +803,9 @@ export async function crawlMunicipalWebsite(
   const maxPages = options?.maxPages ?? 55;
   const maxDocs = options?.maxDocs ?? 500;
   const focusMode = options?.focusMode ?? "legal";
-  const concurrency = options?.concurrency ?? 5;
+  const initialConcurrency = options?.concurrency ?? 3;
   const deadline = options?.timeBudgetMs ? Date.now() + options.timeBudgetMs : null;
+  const cookieJar: CookieJar = new Map();
 
   // Skúsime zadanú URL, prípadne s www. fallbackom
   const initialCheck = validatePublicTargetUrl(inputUrl);
@@ -618,20 +817,34 @@ export async function crawlMunicipalWebsite(
       pages: [],
       documents: [],
       remainingQueue: [],
+      throttledByTargetServer: false,
+      failedRequestsCount: 0,
     };
   }
 
-  let homeRes = await smartHttpGet(initialCheck.normalizedUrl, 8000);
+  let homeRes = (
+    await smartHttpGetDetailed(initialCheck.normalizedUrl, { timeoutMs: 8000, cookieJar })
+  ).res;
   if (!homeRes) {
     const u = new URL(initialCheck.normalizedUrl);
     if (!u.hostname.startsWith("www.")) {
-      homeRes = await smartHttpGet(`${u.protocol}//www.${u.hostname}${u.pathname}`, 8000);
+      homeRes = (
+        await smartHttpGetDetailed(`${u.protocol}//www.${u.hostname}${u.pathname}`, {
+          timeoutMs: 8000,
+          cookieJar,
+        })
+      ).res;
     }
   }
   if (!homeRes) {
     const u = new URL(initialCheck.normalizedUrl);
     if (u.protocol === "https:") {
-      homeRes = await smartHttpGet(`http://${u.hostname}${u.pathname}`, 8000);
+      homeRes = (
+        await smartHttpGetDetailed(`http://${u.hostname}${u.pathname}`, {
+          timeoutMs: 8000,
+          cookieJar,
+        })
+      ).res;
     }
   }
 
@@ -643,6 +856,8 @@ export async function crawlMunicipalWebsite(
       pages: [],
       documents: [],
       remainingQueue: [],
+      throttledByTargetServer: false,
+      failedRequestsCount: 0,
     };
   }
 
@@ -651,13 +866,15 @@ export async function crawlMunicipalWebsite(
   const rootBaseDomain = stripWww(rootParsed.hostname);
 
   const visitedPages = new Set<string>();
+  const inFlightUrls = new Set<string>();
+  const processedPageUrls = new Set<string>();
   const pages: DiscoveredPage[] = [];
   const docMap = new Map<string, DiscoveredDocumentLink>();
   const queue: { url: string; priority: number }[] = [];
 
   function enqueue(urlStr: string, priority: number) {
     const clean = canonicalizeUrl(urlStr);
-    if (!clean || visitedPages.has(clean)) return;
+    if (!clean || visitedPages.has(clean) || inFlightUrls.has(clean)) return;
     if (priority < 0) return;
     const existing = queue.find((q) => q.url === clean);
     if (existing) {
@@ -669,6 +886,8 @@ export async function crawlMunicipalWebsite(
 
   function processHtmlPage(pageUrl: string, html: string) {
     const canonicalPageUrl = canonicalizeUrl(pageUrl);
+    if (processedPageUrls.has(canonicalPageUrl)) return;
+    processedPageUrls.add(canonicalPageUrl);
     const titleMatch = html.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
     const title = titleMatch ? htmlToCleanText(titleMatch[1]).slice(0, 140) : canonicalPageUrl;
     const cleanText = htmlToCleanText(html);
@@ -780,13 +999,20 @@ export async function crawlMunicipalWebsite(
   const homeHtml = decodeHtmlBuffer(homeRes.buffer, homeRes.contentType);
   processHtmlPage(rootUrl, homeHtml);
 
-  // Univerzálne čítanie robots.txt a všetkých typov máp webu (vrátane ModernéObce.sk /sitemap/xml a WordPress sitemap indexov)
+  // Šetrné čítanie robots.txt (vrátane HTTP 404 tela na Laravel/ModernéObce.sk) a cielených máp webu
   if (focusMode !== "contacts" && maxPages > 12) {
-    const robotsRes = await smartHttpGet(`${rootParsed.origin}/robots.txt`, 4000, 512 * 1024, 3, 0);
+    const robotsOutcome = await smartHttpGetDetailed(`${rootParsed.origin}/robots.txt`, {
+      timeoutMs: 4000,
+      maxBytes: 256 * 1024,
+      redirectsLeft: 3,
+      retries: 0,
+      allowErrorBody: true,
+      cookieJar,
+    });
     const robotsSitemaps: string[] = [];
-    if (robotsRes) {
-      const robotsText = decodeHtmlBuffer(robotsRes.buffer, robotsRes.contentType);
-      const smLineRe = /^Sitemap:\s*(\S+)/gim;
+    if (robotsOutcome.res) {
+      const robotsText = decodeHtmlBuffer(robotsOutcome.res.buffer, robotsOutcome.res.contentType);
+      const smLineRe = /^Sitemap:\s*(https?:\/\/\S+)/gim;
       let rm: RegExpExecArray | null;
       while ((rm = smLineRe.exec(robotsText)) !== null) {
         const smHref = rm[1].trim();
@@ -804,26 +1030,6 @@ export async function crawlMunicipalWebsite(
         }
       }
     }
-
-    const sitemapCandidates =
-      robotsSitemaps.length > 0
-        ? [
-            ...robotsSitemaps.slice(0, 4),
-            `${rootParsed.origin}/?mapa-webu=1&lang=sk`,
-          ]
-        : [
-            `${rootParsed.origin}/sitemap.xml`,
-            `${rootParsed.origin}/sitemap/xml`,
-            `${rootParsed.origin}/sitemap_index.xml`,
-            `${rootParsed.origin}/wp-sitemap.xml`,
-            `${rootParsed.origin}/sitemap`,
-            `${rootParsed.origin}/?mapa-webu=1&lang=sk`,
-          ];
-
-    const uniqueSitemapCandidates = Array.from(new Set(sitemapCandidates));
-    const sitemapResponses = await Promise.all(
-      uniqueSitemapCandidates.map((u) => smartHttpGet(u, 5000, 6 * 1024 * 1024, 4, 0))
-    );
 
     const discoveredSitemapEntries = new Map<string, number>();
     const childSitemapUrls: string[] = [];
@@ -870,20 +1076,86 @@ export async function crawlMunicipalWebsite(
       }
     };
 
-    for (const smRes of sitemapResponses) {
-      if (!smRes) continue;
-      const smText = decodeHtmlBuffer(smRes.buffer, smRes.contentType);
-      if (smText.includes("<loc>")) {
-        collectLocsFromXml(smText);
-      } else if (smRes.contentType.toLowerCase().includes("html")) {
-        if (isLikelyDuplicateHtml(smText, homeHtml)) {
-          continue;
+    const consumeSitemapResponses = (responses: DetailedFetchOutcome[]) => {
+      for (const outcome of responses) {
+        const smRes = outcome.res;
+        if (!smRes) continue;
+        const smText = decodeHtmlBuffer(smRes.buffer, smRes.contentType);
+        if (smText.includes("<loc>")) {
+          collectLocsFromXml(smText);
+        } else if (smRes.contentType.toLowerCase().includes("html")) {
+          if (isLikelyDuplicateHtml(smText, homeHtml)) {
+            continue;
+          }
+          const canonicalSmFinal = canonicalizeUrl(smRes.finalUrl);
+          if (!visitedPages.has(canonicalSmFinal)) {
+            visitedPages.add(canonicalSmFinal);
+            processHtmlPage(canonicalSmFinal, smText);
+          }
         }
-        const canonicalSmFinal = canonicalizeUrl(smRes.finalUrl);
-        if (!visitedPages.has(canonicalSmFinal)) {
-          visitedPages.add(canonicalSmFinal);
-          processHtmlPage(canonicalSmFinal, smText);
-        }
+      }
+    };
+
+    if (robotsSitemaps.length > 0) {
+      const primaryResponses = await Promise.all(
+        robotsSitemaps.slice(0, 3).map((u) =>
+          smartHttpGetDetailed(u, {
+            timeoutMs: 5000,
+            maxBytes: 6 * 1024 * 1024,
+            redirectsLeft: 4,
+            retries: 0,
+            cookieJar,
+          })
+        )
+      );
+      consumeSitemapResponses(primaryResponses);
+
+      if (discoveredSitemapEntries.size === 0 && childSitemapUrls.length === 0) {
+        const fallbackRes = await smartHttpGetDetailed(`${rootParsed.origin}/?mapa-webu=1&lang=sk`, {
+          timeoutMs: 5000,
+          maxBytes: 6 * 1024 * 1024,
+          redirectsLeft: 4,
+          retries: 0,
+          cookieJar,
+        });
+        consumeSitemapResponses([fallbackRes]);
+      }
+    } else {
+      const primaryCandidates = [
+        `${rootParsed.origin}/sitemap.xml`,
+        `${rootParsed.origin}/sitemap/xml`,
+      ];
+      const primaryResponses = await Promise.all(
+        primaryCandidates.map((u) =>
+          smartHttpGetDetailed(u, {
+            timeoutMs: 5000,
+            maxBytes: 6 * 1024 * 1024,
+            redirectsLeft: 4,
+            retries: 0,
+            cookieJar,
+          })
+        )
+      );
+      consumeSitemapResponses(primaryResponses);
+
+      if (discoveredSitemapEntries.size === 0 && childSitemapUrls.length === 0) {
+        const fallbackCandidates = [
+          `${rootParsed.origin}/wp-sitemap.xml`,
+          `${rootParsed.origin}/sitemap_index.xml`,
+          `${rootParsed.origin}/?mapa-webu=1&lang=sk`,
+        ];
+        const fallbackResponses = await Promise.all(
+          fallbackCandidates.map((u) =>
+            smartHttpGetDetailed(u, {
+              timeoutMs: 5000,
+              maxBytes: 6 * 1024 * 1024,
+              redirectsLeft: 4,
+              retries: 0,
+              cookieJar,
+            })
+          )
+        );
+        consumeSitemapResponses(fallbackResponses);
       }
     }
 
@@ -900,15 +1172,17 @@ export async function crawlMunicipalWebsite(
         .sort((a, b) => scoreChildSm(b) - scoreChildSm(a) || a.localeCompare(b))
         .slice(0, 6);
       const childResponses = await Promise.all(
-        topChildren.map((u) => smartHttpGet(u, 5000, 6 * 1024 * 1024, 4, 0))
+        topChildren.map((u) =>
+          smartHttpGetDetailed(u, {
+            timeoutMs: 5000,
+            maxBytes: 6 * 1024 * 1024,
+            redirectsLeft: 4,
+            retries: 0,
+            cookieJar,
+          })
+        )
       );
-      for (const chRes of childResponses) {
-        if (!chRes) continue;
-        const chText = decodeHtmlBuffer(chRes.buffer, chRes.contentType);
-        if (chText.includes("<loc>")) {
-          collectLocsFromXml(chText);
-        }
-      }
+      consumeSitemapResponses(childResponses);
     }
 
     // Prioritizácia VŠETKÝCH objavených URL zo sitemap ešte pred orezaním na top 500
@@ -922,28 +1196,71 @@ export async function crawlMunicipalWebsite(
     }
   }
 
-  // BFS prechádzanie prioritného frontu po paralelných dávkach
+  // BFS prechádzanie prioritného frontu s polite pacing, re-queue zlyhaných URL a circuit-breakerom
+  const failCounts = new Map<string, number>();
+  let activeConcurrency = initialConcurrency;
+  let interBatchDelayMs = 110;
+  let throttledByTargetServer = false;
+  let consecutiveFailedBatches = 0;
+  let failedRequestsCount = 0;
+
   while (queue.length > 0 && pages.length < maxPages) {
     if (deadline && Date.now() >= deadline) break;
     queue.sort(compareQueueItems);
     const remainingSlots = maxPages - pages.length;
-    const batch = queue.splice(0, Math.min(concurrency, remainingSlots));
-
+    const batch = queue.splice(0, Math.min(activeConcurrency, remainingSlots));
     for (const b of batch) {
-      visitedPages.add(b.url);
+      inFlightUrls.add(b.url);
     }
 
     const fetchedBatch = await Promise.all(
       batch.map(async (item) => {
-        const r = await smartHttpGet(item.url, 4500, 8 * 1024 * 1024, 6, 1);
-        return { requestedUrl: item.url, res: r };
+        const outcome = await smartHttpGetDetailed(item.url, {
+          timeoutMs: 5000,
+          maxBytes: 8 * 1024 * 1024,
+          redirectsLeft: 6,
+          retries: 1,
+          cookieJar,
+        });
+        return { item, outcome };
       })
     );
 
-    for (const { requestedUrl, res } of fetchedBatch) {
-      if (!res) continue;
+    let batchSuccessCount = 0;
+    let anyRateLimited = false;
+    const failedItemsThisBatch: { url: string; priority: number }[] = [];
+
+    for (const { item, outcome } of fetchedBatch) {
+      inFlightUrls.delete(item.url);
+      const res = outcome.res;
+      if (!res) {
+        if (outcome.rateLimited) {
+          anyRateLimited = true;
+        }
+        // Trvalá klientska chyba (napr. 404/410/400) — neopakovať
+        if (!outcome.rateLimited && outcome.status >= 400 && outcome.status < 500) {
+          visitedPages.add(item.url);
+          continue;
+        }
+
+        // Dočasná chyba (429 / 503 / 5xx / timeout) — vrátiť späť do fronty namiesto zahodenia!
+        failedRequestsCount++;
+        const prevFails = failCounts.get(item.url) || 0;
+        failCounts.set(item.url, prevFails + 1);
+        failedItemsThisBatch.push(item);
+        if (prevFails < 2) {
+          queue.push(item);
+        } else {
+          visitedPages.add(item.url);
+        }
+        continue;
+      }
+
+      batchSuccessCount++;
+      visitedPages.add(item.url);
       const canonicalFinal = canonicalizeUrl(res.finalUrl);
       const ct = res.contentType.toLowerCase();
+
       // Ak sa z odkazu bez .pdf prípony vykľulo priame PDF!
       if (ct.includes("application/pdf") || res.buffer.slice(0, 5).toString("latin1") === "%PDF-") {
         if (!docMap.has(canonicalFinal) && docMap.size < maxDocs) {
@@ -952,7 +1269,7 @@ export async function crawlMunicipalWebsite(
             docUrl: canonicalFinal,
             label: decodeURIComponent(new URL(canonicalFinal).pathname.split("/").pop() || "dokument.pdf"),
             contextText: "",
-            foundOnPage: requestedUrl,
+            foundOnPage: item.url,
             inferredDate: date,
             inferredYear: year,
           });
@@ -962,8 +1279,39 @@ export async function crawlMunicipalWebsite(
 
       if (ct.includes("html") || ct === "") {
         visitedPages.add(canonicalFinal);
+        if (processedPageUrls.has(canonicalFinal)) continue;
         const html = decodeHtmlBuffer(res.buffer, res.contentType);
         processHtmlPage(canonicalFinal, html);
+      }
+    }
+
+    if (anyRateLimited || (batch.length > 0 && batchSuccessCount === 0)) {
+      throttledByTargetServer = true;
+      activeConcurrency = Math.min(activeConcurrency, 2);
+      interBatchDelayMs = Math.max(interBatchDelayMs, 650);
+    }
+
+    if (batchSuccessCount === 0) {
+      consecutiveFailedBatches++;
+      if (consecutiveFailedBatches >= 3) {
+        // Circuit-breaker: zachovať aj položky z tejto dávky v remainingQueue pre ďalšie kolo po cooldowne servera
+        for (const fi of failedItemsThisBatch) {
+          visitedPages.delete(fi.url);
+          if (!queue.some((q) => q.url === fi.url)) {
+            queue.push(fi);
+          }
+        }
+        break;
+      }
+      if (!deadline || Date.now() + 1500 < deadline) {
+        await sleep(1500);
+      }
+    } else {
+      consecutiveFailedBatches = 0;
+      if (interBatchDelayMs > 0 && queue.length > 0 && pages.length < maxPages) {
+        if (!deadline || Date.now() + interBatchDelayMs < deadline) {
+          await sleep(interBatchDelayMs);
+        }
       }
     }
   }
@@ -976,12 +1324,15 @@ export async function crawlMunicipalWebsite(
     reachable: true,
     pages,
     documents: Array.from(docMap.values()),
-    remainingQueue: queue.filter((q) => q.priority >= 25).slice(0, 250),
+    remainingQueue: queue.filter((q) => q.priority >= 25).slice(0, 400),
+    throttledByTargetServer,
+    failedRequestsCount,
   };
 }
 
 /**
  * Dávkové doskenovanie ďalších prioritných podstránok (napr. pri dvojúrovňových registroch zmlúv a zápisníc)
+ * s CookieJar, re-queue neúspešných URL a circuit-breakerom pri rate-limite.
  */
 export async function crawlSpecificPagesBatch(options: {
   rootUrl: string;
@@ -995,10 +1346,12 @@ export async function crawlSpecificPagesBatch(options: {
   documents: DiscoveredDocumentLink[];
   discoveredSubpages: { url: string; priority: number }[];
   remainingPageUrls: string[];
+  throttledByTargetServer?: boolean;
 }> {
   const maxPages = options.maxPages ?? 45;
-  const concurrency = options.concurrency ?? 5;
+  const initialConcurrency = options.concurrency ?? 3;
   const deadline = options.timeBudgetMs ? Date.now() + options.timeBudgetMs : null;
+  const cookieJar: CookieJar = new Map();
 
   const rootCheck = validatePublicTargetUrl(options.rootUrl);
   if (!rootCheck.valid) {
@@ -1007,6 +1360,7 @@ export async function crawlSpecificPagesBatch(options: {
       documents: [],
       discoveredSubpages: [],
       remainingPageUrls: [],
+      throttledByTargetServer: false,
     };
   }
 
@@ -1027,32 +1381,66 @@ export async function crawlSpecificPagesBatch(options: {
     normalizedTargets.push(clean);
   }
 
-  const toProcess = normalizedTargets.slice(0, maxPages);
+  const workQueue = normalizedTargets.slice(0, maxPages);
   const deferred = normalizedTargets.slice(maxPages);
+  const requeuedForNextRound: string[] = [];
+  const failCounts = new Map<string, number>();
+
+  let activeConcurrency = initialConcurrency;
+  let interBatchDelayMs = 110;
+  let throttledByTargetServer = false;
+  let consecutiveFailedBatches = 0;
 
   const pages: DiscoveredPage[] = [];
+  const processedBatchUrls = new Set<string>(visited);
   const docMap = new Map<string, DiscoveredDocumentLink>();
   const discoveredSubMap = new Map<string, number>();
 
-  let idx = 0;
-  while (idx < toProcess.length) {
+  while (workQueue.length > 0) {
     if (deadline && Date.now() >= deadline) break;
-    const slice = toProcess.slice(idx, idx + concurrency);
-    idx += slice.length;
-
-    for (const u of slice) {
-      visited.add(u);
-    }
+    const slice = workQueue.splice(0, Math.min(activeConcurrency, workQueue.length));
 
     const fetched = await Promise.all(
       slice.map(async (u) => {
-        const res = await smartHttpGet(u, 4500, 8 * 1024 * 1024, 6, 1);
-        return { requestedUrl: u, res };
+        const outcome = await smartHttpGetDetailed(u, {
+          timeoutMs: 5000,
+          maxBytes: 8 * 1024 * 1024,
+          redirectsLeft: 6,
+          retries: 1,
+          cookieJar,
+        });
+        return { requestedUrl: u, outcome };
       })
     );
 
-    for (const { requestedUrl, res } of fetched) {
-      if (!res) continue;
+    let batchSuccessCount = 0;
+    let anyRateLimited = false;
+    const failedUrlsThisBatch: string[] = [];
+
+    for (const { requestedUrl, outcome } of fetched) {
+      const res = outcome.res;
+      if (!res) {
+        if (outcome.rateLimited) {
+          anyRateLimited = true;
+        }
+        if (!outcome.rateLimited && outcome.status >= 400 && outcome.status < 500) {
+          visited.add(requestedUrl);
+          continue;
+        }
+
+        const prevFails = failCounts.get(requestedUrl) || 0;
+        failCounts.set(requestedUrl, prevFails + 1);
+        failedUrlsThisBatch.push(requestedUrl);
+        if (prevFails < 2) {
+          workQueue.push(requestedUrl);
+        } else if (!requeuedForNextRound.includes(requestedUrl)) {
+          requeuedForNextRound.push(requestedUrl);
+        }
+        continue;
+      }
+
+      batchSuccessCount++;
+      visited.add(requestedUrl);
       const canonicalFinal = canonicalizeUrl(res.finalUrl);
       const ct = res.contentType.toLowerCase();
 
@@ -1073,6 +1461,8 @@ export async function crawlSpecificPagesBatch(options: {
 
       if (!(ct.includes("html") || ct === "")) continue;
       visited.add(canonicalFinal);
+      if (processedBatchUrls.has(canonicalFinal)) continue;
+      processedBatchUrls.add(canonicalFinal);
 
       const html = decodeHtmlBuffer(res.buffer, res.contentType);
       const titleMatch = html.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
@@ -1149,15 +1539,49 @@ export async function crawlSpecificPagesBatch(options: {
         }
       }
     }
+
+    if (anyRateLimited || (slice.length > 0 && batchSuccessCount === 0)) {
+      throttledByTargetServer = true;
+      activeConcurrency = Math.min(activeConcurrency, 2);
+      interBatchDelayMs = Math.max(interBatchDelayMs, 650);
+    }
+
+    if (batchSuccessCount === 0) {
+      consecutiveFailedBatches++;
+      if (consecutiveFailedBatches >= 3) {
+        for (const fu of failedUrlsThisBatch) {
+          if (!requeuedForNextRound.includes(fu)) {
+            requeuedForNextRound.push(fu);
+          }
+        }
+        break;
+      }
+      if (!deadline || Date.now() + 1500 < deadline) {
+        await sleep(1500);
+      }
+    } else {
+      consecutiveFailedBatches = 0;
+      if (interBatchDelayMs > 0 && workQueue.length > 0) {
+        if (!deadline || Date.now() + interBatchDelayMs < deadline) {
+          await sleep(interBatchDelayMs);
+        }
+      }
+    }
   }
 
-  const unprocessed = [...toProcess.slice(idx), ...deferred];
+  const unprocessed = [...requeuedForNextRound, ...workQueue, ...deferred];
   const discoveredSubpages = Array.from(discoveredSubMap.entries())
     .map(([url, priority]) => ({ url, priority }))
     .sort(compareQueueItems);
 
-  const remainingSet = new Set<string>(unprocessed);
-  const remainingPageUrls: string[] = [...unprocessed];
+  const remainingSet = new Set<string>();
+  const remainingPageUrls: string[] = [];
+  for (const u of unprocessed) {
+    if (!remainingSet.has(u) && !visited.has(u)) {
+      remainingSet.add(u);
+      remainingPageUrls.push(u);
+    }
+  }
   for (const sub of discoveredSubpages) {
     if (!remainingSet.has(sub.url) && !visited.has(sub.url)) {
       remainingSet.add(sub.url);
@@ -1169,6 +1593,7 @@ export async function crawlSpecificPagesBatch(options: {
     pages,
     documents: Array.from(docMap.values()),
     discoveredSubpages,
-    remainingPageUrls: remainingPageUrls.slice(0, 250),
+    remainingPageUrls: remainingPageUrls.slice(0, 400),
+    throttledByTargetServer,
   };
 }

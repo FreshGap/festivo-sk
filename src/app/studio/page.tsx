@@ -353,7 +353,21 @@ export default function FestivoStudioPage() {
       });
       const data = await res.json();
       if (res.ok && data.summary) {
-        setGdprSummary(data.summary);
+        let current: GdprScanSummary = data.summary;
+        setGdprSummary(current);
+
+        // Automatické doplnenie až 2 šetrných vĺn pre veľké weby (napr. ModernéObce.sk),
+        // aby prvé spustenie bezpečne preskenovalo 250+ podstránok bez spustenia rate-limitu
+        for (let wave = 0; wave < 2; wave++) {
+          if ((current.remainingPagesCount || 0) === 0 || current.pagesScanned >= 260) {
+            break;
+          }
+          const pauseMs = current.throttledByTargetServer ? 3500 : 1800;
+          await new Promise((resolve) => setTimeout(resolve, pauseMs));
+          const next = await runSingleGdprBatch(current);
+          if (!next) break;
+          current = next;
+        }
       } else {
         alert(data?.error || "GDPR AI Diagnostiku sa nepodarilo spustiť.");
       }
@@ -437,6 +451,8 @@ export default function FestivoStudioPage() {
         remainingDocsCount: data.remainingDocsCount ?? 0,
         remainingPageUrls: data.remainingPageUrls || [],
         remainingPagesCount: data.remainingPagesCount ?? 0,
+        throttledByTargetServer:
+          Boolean(currentSummary.throttledByTargetServer) || Boolean(data.throttledByTargetServer),
         riskLevel: nextRisk,
         incidents: mergedIncidents,
       };
@@ -1439,6 +1455,13 @@ export default function FestivoStudioPage() {
                   </div>
 
                   {/* Summary Metrics */}
+                  {gdprSummary.throttledByTargetServer && (
+                    <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/30 text-[11px] text-amber-200 print:text-amber-900 print:bg-amber-50">
+                      ℹ️ Web obce má zapnutú ochranu proti rýchlemu sťahovaniu – skener automaticky
+                      znížil rýchlosť a zachoval všetky zostávajúce podstránky vo fronte bez straty
+                      dát.
+                    </div>
+                  )}
                   <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
                     <div className="p-3.5 rounded-2xl bg-slate-950/70 border border-slate-800 print:bg-slate-50 print:border-slate-300">
                       <span className="opacity-70 block">Prehľadané podstránky / dok.</span>

@@ -52,7 +52,7 @@ async function analyzeDocumentTargetsBatch(
   const deferred = targets.slice(maxBatchCount);
   let processedIdx = 0;
 
-  const BATCH_SIZE = 8;
+  const BATCH_SIZE = 4;
   while (processedIdx < toProcess.length) {
     if (Date.now() >= deadline) break;
     const slice = toProcess.slice(processedIdx, processedIdx + BATCH_SIZE);
@@ -251,6 +251,7 @@ export async function POST(req: NextRequest) {
       let extraDpoFound = false;
       let extraDpoEvidenceUrl = "";
       let extraGdprPageFound = false;
+      let throttledByTargetServer = false;
 
       let targets: RemainingGdprDocTarget[] = [...rawTargets];
 
@@ -260,11 +261,12 @@ export async function POST(req: NextRequest) {
           rootUrl: targetRootUrl,
           pageUrls: incomingRemainingPageUrls,
           alreadyVisitedUrls: existingCrawledUrls,
-          maxPages: 80,
-          timeBudgetMs: 16000,
-          concurrency: 8,
+          maxPages: 75,
+          timeBudgetMs: 18000,
+          concurrency: 3,
         });
 
+        throttledByTargetServer = Boolean(pageBatch.throttledByTargetServer);
         pageBatch.pages.sort((a, b) => a.url.localeCompare(b.url));
         pagesScannedDelta = pageBatch.pages.length;
         newCrawledUrls = pageBatch.pages.map((p) => p.url);
@@ -369,7 +371,7 @@ export async function POST(req: NextRequest) {
         const crawledAllSet = new Set<string>([...existingCrawledUrls, ...newCrawledUrls]);
         nextRemainingPageUrls = pageBatch.remainingPageUrls
           .filter((u) => !crawledAllSet.has(u))
-          .slice(0, 250);
+          .slice(0, 400);
       }
 
       const elapsedMs = Date.now() - batchStartMs;
@@ -393,6 +395,7 @@ export async function POST(req: NextRequest) {
         extraDpoFound,
         extraDpoEvidenceUrl,
         extraGdprPageFound,
+        throttledByTargetServer,
       });
     }
 
@@ -406,13 +409,13 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    // 1. Hĺbkové prehľadanie webu obce (až 260 podstránok a 2500 dokumentov s Keep-Alive a bez multimediálnych príloh)
+    // 1. Šetrné hĺbkové prehľadanie webu obce (130 podstránok pri concurrency 3 + CookieJar + circuit-breaker)
     const crawlStartMs = Date.now();
     const crawl = await crawlMunicipalWebsite(urlCheck.normalizedUrl, {
-      maxPages: 260,
+      maxPages: 130,
       maxDocs: 2500,
-      timeBudgetMs: 30000,
-      concurrency: 6,
+      timeBudgetMs: 28000,
+      concurrency: 3,
     });
 
     if (!crawl.reachable || crawl.pages.length === 0) {
@@ -574,7 +577,7 @@ export async function POST(req: NextRequest) {
       ? "STREDNÉ RIZIKO"
       : "NÍZKE RIZIKO";
 
-    const remainingPageUrls = (crawl.remainingQueue || []).map((q) => q.url).slice(0, 250);
+    const remainingPageUrls = (crawl.remainingQueue || []).map((q) => q.url).slice(0, 400);
     const knownDocUrls = crawl.documents.map((d) => d.docUrl);
 
     const summary: GdprScanSummary = {
@@ -595,6 +598,7 @@ export async function POST(req: NextRequest) {
       remainingPageUrls,
       remainingPagesCount: remainingPageUrls.length,
       knownDocUrls,
+      throttledByTargetServer: Boolean(crawl.throttledByTargetServer),
       crawledUrls: sortedPages.map((p) => p.url),
       hasDpoContact,
       dpoEvidenceUrl,
