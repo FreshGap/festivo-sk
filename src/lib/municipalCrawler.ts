@@ -261,7 +261,7 @@ function isDocumentDownloadUrl(urlObj: URL, anchorLabel: string): boolean {
   ) {
     return true;
   }
-  if (/\.pdf\b/i.test(anchorLabel) && (searchLower.includes("id=") || searchLower.includes("file="))) {
+  if (/\.(pdf|docx?|rtf)\b/i.test(anchorLabel) && (searchLower.includes("id=") || searchLower.includes("file="))) {
     return true;
   }
   return false;
@@ -336,11 +336,17 @@ function isAllowedEcosystemHost(candidateHost: string, rootBaseDomain: string): 
  */
 export async function crawlMunicipalWebsite(
   inputUrl: string,
-  options?: { maxPages?: number; maxDocs?: number; focusMode?: "legal" | "contacts" }
+  options?: {
+    maxPages?: number;
+    maxDocs?: number;
+    focusMode?: "legal" | "contacts";
+    timeBudgetMs?: number;
+  }
 ): Promise<MunicipalCrawlResult> {
   const maxPages = options?.maxPages ?? 55;
   const maxDocs = options?.maxDocs ?? 500;
   const focusMode = options?.focusMode ?? "legal";
+  const deadline = options?.timeBudgetMs ? Date.now() + options.timeBudgetMs : null;
 
   // Skúsime zadanú URL, prípadne s www. fallbackom
   const initialCheck = validatePublicTargetUrl(inputUrl);
@@ -504,6 +510,8 @@ export async function crawlMunicipalWebsite(
   // BFS prechádzanie prioritného frontu po paralelných dávkach (8 stránok naraz)
   const CONCURRENCY = 8;
   while (queue.length > 0 && pages.length < maxPages) {
+    if (deadline && Date.now() >= deadline) break;
+    queue.sort((a, b) => b.priority - a.priority);
     queue.sort((a, b) => b.priority - a.priority);
     const remainingSlots = maxPages - pages.length;
     const batch = queue.splice(0, Math.min(CONCURRENCY, remainingSlots));

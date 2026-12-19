@@ -137,6 +137,7 @@ export default function FestivoStudioPage() {
   const [gdprObecName, setGdprObecName] = useState("Obec Trstín");
   const [gdprUrl, setGdprUrl] = useState("https://www.trstin.sk");
   const [gdprScanning, setGdprScanning] = useState(false);
+  const [gdprContinuing, setGdprContinuing] = useState(false);
   const [gdprSummary, setGdprSummary] = useState<GdprScanSummary | null>(null);
   const [gdprPrintMode, setGdprPrintMode] = useState(false);
 
@@ -354,6 +355,54 @@ export default function FestivoStudioPage() {
       }
     } finally {
       setGdprScanning(false);
+    }
+  };
+
+  const handleContinueGdprBatch = async () => {
+    if (!gdprSummary || !gdprSummary.remainingDocTargets?.length) return;
+    setGdprContinuing(true);
+    try {
+      const res = await fetch("/api/gdpr-scan", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "CONTINUE_BATCH",
+          remainingDocTargets: gdprSummary.remainingDocTargets,
+          maxBatch: 80,
+        }),
+      });
+      const data = await res.json();
+      if (res.ok && data.success) {
+        const mergedIncidents: GdprIncident[] = [
+          ...gdprSummary.incidents,
+          ...(data.batchIncidents || []),
+        ];
+        const hasCritical = mergedIncidents.some((i) => i.severity === "critical");
+        const hasHigh = mergedIncidents.some((i) => i.severity === "high");
+        const nextRisk: GdprScanSummary["riskLevel"] = hasCritical
+          ? "VYSOKÉ RIZIKO"
+          : hasHigh || mergedIncidents.length >= 2
+          ? "STREDNÉ RIZIKO"
+          : "NÍZKE RIZIKO";
+
+        setGdprSummary({
+          ...gdprSummary,
+          pdfsScanned: gdprSummary.pdfsScanned + (data.pdfsScanned || 0),
+          officeDocsScanned:
+            (gdprSummary.officeDocsScanned || 0) + (data.officeDocsScanned || 0),
+          preGdprCriticalDocsChecked:
+            (gdprSummary.preGdprCriticalDocsChecked || 0) +
+            (data.preGdprCriticalDocsChecked || 0),
+          skippedPreGdprCount:
+            (gdprSummary.skippedPreGdprCount || 0) + (data.skippedPreGdprCount || 0),
+          remainingDocTargets: data.remainingDocTargets || [],
+          remainingDocsCount: data.remainingDocsCount ?? 0,
+          riskLevel: nextRisk,
+          incidents: mergedIncidents,
+        });
+      }
+    } finally {
+      setGdprContinuing(false);
     }
   };
 
@@ -1106,10 +1155,10 @@ export default function FestivoStudioPage() {
                     Hĺbková kontrola úniku osobných údajov na webe a v PDF
                   </h1>
                   <p className="text-xs text-slate-400 mt-1">
-                    Automat prehľadá úvodnú stránku, podstránky (Zmluvy, Faktúry, Uznesenia,
-                    Zápisnice OZ, Úradná tabuľa) a stiahne zverejnené PDF dokumenty. Vyhľadá
-                    rodné čísla, dátumy narodenia, čísla OP, súkromné kontakty, údaje o sociálnej
-                    núdzi a neanonymizované skeny.
+                    Automat prehľadá až 110 podstránok (Zmluvy, Faktúry, Uznesenia, Zápisnice OZ,
+                    Úradná tabuľa) a analyzuje <strong>PDF, DOCX, DOC aj RTF</strong>. Kontroluje
+                    rodné čísla, OP, pasy/VP, IBAN FO, adresy FO, dátumy narodenia, súkromné
+                    e-maily/telefóny, EČV, dlžníkov pod 160 €, čl. 9 GDPR a podpisy.
                   </p>
                 </div>
 
@@ -1145,8 +1194,8 @@ export default function FestivoStudioPage() {
                   className="w-full py-3.5 rounded-xl bg-gradient-to-r from-rose-500 to-amber-500 hover:from-rose-400 hover:to-amber-400 text-white font-extrabold text-sm shadow-lg cursor-pointer disabled:opacity-50"
                 >
                   {gdprScanning
-                    ? "🛡️ Sťahujem podstránky a analyzujem PDF dokumenty..."
-                    : "🛡️ Spustiť GDPR AI Diagnostiku (Web + PDF)"}
+                    ? "🛡️ Prehľadávam podstránky a analyzujem PDF / DOCX / DOC..."
+                    : "🛡️ Spustiť GDPR AI Diagnostiku (Web + PDF + DOCX/DOC)"}
                 </button>
               </div>
 
@@ -1258,10 +1307,19 @@ export default function FestivoStudioPage() {
                         • Dátum kontroly:{" "}
                         {new Date(gdprSummary.scannedAt).toLocaleDateString("sk-SK")}
                       </div>
-                      <div className="text-[11px] text-amber-300 print:text-slate-700 mt-1 font-semibold">
-                        ⚖️ Časová pôsobnosť posudzovania: od{" "}
-                        {gdprSummary.gdprEffectiveCutoff || "25. 05. 2018"} (vynechaných{" "}
-                        {gdprSummary.skippedPreGdprCount || 0} starších pred-GDPR dokumentov)
+                      <div className="mt-2.5 p-3 rounded-xl bg-amber-500/10 border border-amber-400/30 text-[11px] text-amber-200 print:bg-slate-50 print:border-slate-300 print:text-slate-800 leading-relaxed">
+                        <strong>⚖️ Posudzované obdobie podľa GDPR:</strong>{" "}
+                        {gdprSummary.gdprScopeStatement ||
+                          `Skenujeme primárne posudzované obdobie od ${
+                            gdprSummary.gdprEffectiveCutoff || "25. 05. 2018"
+                          }.`}{" "}
+                        (Vynechaných{" "}
+                        <strong>{gdprSummary.skippedPreGdprCount || 0}</strong> archívnych položiek
+                        spred 25. 5. 2018
+                        {(gdprSummary.preGdprCriticalDocsChecked || 0) > 0
+                          ? `; preverených ${gdprSummary.preGdprCriticalDocsChecked} starších zmlúv/uznesení len na trvajúce kritické úniky`
+                          : ""}
+                        .)
                       </div>
                     </div>
 
@@ -1296,13 +1354,19 @@ export default function FestivoStudioPage() {
                       </strong>
                     </div>
                     <div className="p-3.5 rounded-2xl bg-slate-950/70 border border-slate-800 print:bg-slate-50 print:border-slate-300">
-                      <span className="opacity-70 block">Hĺbkovo prečítané PDF</span>
+                      <span className="opacity-70 block">Analyzované PDF + Word</span>
                       <strong className="text-lg font-extrabold">
-                        {gdprSummary.pdfsScanned}{" "}
+                        {gdprSummary.pdfsScanned + (gdprSummary.officeDocsScanned || 0)}{" "}
                         <span className="text-[11px] font-normal opacity-75">
-                          ({gdprSummary.skippedPreGdprCount || 0} pred-GDPR vynech.)
+                          ({gdprSummary.pdfsScanned} PDF / {gdprSummary.officeDocsScanned || 0}{" "}
+                          DOC/DOCX)
                         </span>
                       </strong>
+                      <div className="text-[10px] mt-0.5 text-teal-300 print:text-slate-700 font-semibold">
+                        {(gdprSummary.remainingDocsCount || 0) === 0
+                          ? "✅ 100 % pokrytie relevantných dok."
+                          : `⏳ Zostáva ${gdprSummary.remainingDocsCount} dok. na doskenovanie`}
+                      </div>
                     </div>
                     <div className="p-3.5 rounded-2xl bg-slate-950/70 border border-slate-800 print:bg-slate-50 print:border-slate-300">
                       <span className="opacity-70 block">Kontakt na DPO (Čl. 37)</span>
@@ -1317,6 +1381,27 @@ export default function FestivoStudioPage() {
                       </strong>
                     </div>
                   </div>
+
+                  {(gdprSummary.remainingDocsCount || 0) > 0 && (
+                    <div className="p-4 rounded-2xl bg-indigo-500/15 border border-indigo-400/40 flex flex-wrap items-center justify-between gap-3 no-print">
+                      <div className="text-xs text-indigo-100">
+                        <strong>Pokrytie ešte nie je 100 %:</strong> na webe zostáva ešte{" "}
+                        <strong>{gdprSummary.remainingDocsCount}</strong> dokumentov na hĺbkovú
+                        analýzu (PDF / DOCX / DOC / RTF). Kliknutím doskenujete ďalšiu dávku do
+                        toho istého protokolu.
+                      </div>
+                      <button
+                        type="button"
+                        disabled={gdprContinuing}
+                        onClick={handleContinueGdprBatch}
+                        className="px-4 py-2 rounded-xl bg-indigo-500 hover:bg-indigo-400 text-white font-extrabold text-xs cursor-pointer disabled:opacity-60 shrink-0"
+                      >
+                        {gdprContinuing
+                          ? "⏳ Doskenúvam ďalšiu dávku..."
+                          : `➕ Doskenovať ďalšiu dávku (zostáva ${gdprSummary.remainingDocsCount})`}
+                      </button>
+                    </div>
+                  )}
 
                   {/* Incidents List */}
                   <div className="space-y-4">

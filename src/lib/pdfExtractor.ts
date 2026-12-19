@@ -190,6 +190,7 @@ export function extractFullPdfText(buf: Buffer): {
   text: string;
   isScannedImageOnly: boolean;
   hasFilledRectanglesOverText: boolean;
+  hasEmbeddedImages: boolean;
 } {
   const raw = buf.toString("latin1");
 
@@ -352,5 +353,6 @@ export function extractFullPdfText(buf: Buffer): {
     text: finalText,
     isScannedImageOnly,
     hasFilledRectanglesOverText,
+    hasEmbeddedImages: hasImages,
   };
 }
