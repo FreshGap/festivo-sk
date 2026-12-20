@@ -71,6 +71,7 @@ export default function StudioOutreachPanel() {
 
   // Daily Limit & Schedule Form
   const [dailyLimitInput, setDailyLimitInput] = useState(20);
+  const [minGapInput, setMinGapInput] = useState(5);
   const [hoursStartInput, setHoursStartInput] = useState(8);
   const [hoursEndInput, setHoursEndInput] = useState(16);
   const [onlyWorkdaysInput, setOnlyWorkdaysInput] = useState(true);
@@ -121,6 +122,7 @@ export default function StudioOutreachPanel() {
     (st: SafeOutreachStateForClient, keepSelectedCampId?: string) => {
       setData(st);
       setDailyLimitInput(st.settings.dailyLimit);
+      setMinGapInput(Math.max(5, Number(st.settings.minMinutesBetweenEmails) || 5));
       setHoursStartInput(st.settings.activeHoursStart);
       setHoursEndInput(st.settings.activeHoursEnd);
       setOnlyWorkdaysInput(st.settings.onlyWorkingDays);
@@ -420,10 +422,27 @@ export default function StudioOutreachPanel() {
               Režim: {data.settings.allowSaturday !== false ? "Po–So" : "Po–Pi"} (max.{" "}
               {data.settings.dailyLimit}/deň ={" "}
               {data.settings.dailyLimit * (data.settings.allowSaturday !== false ? 6 : 5)}/týždeň) •
+              ⏱️ Drip: po 1 e-maile s rozostupom min.{" "}
+              {Math.max(5, Number(data.settings.minMinutesBetweenEmails) || 5)} min. •
               🎄 Sviatky 24.–26. 12. a 1. 1. blokované •{" "}
               {deferOver5000Active
                 ? `🏘️ Najprv obce do 5 000 obyv. (${waitingUpTo5000.length}), nad 5 000 obyv. (${waitingOver5000.length}) idú na koniec`
                 : "Všetky veľkosti obcí v poradí databázy"}
+            </p>
+            <p className="text-[11px] mt-1 font-semibold">
+              {data.settings.lastCronTickAt ? (
+                <span className="text-emerald-300">
+                  🟢 Posledný tik cron-job.org:{" "}
+                  {new Date(data.settings.lastCronTickAt).toLocaleString("sk-SK", {
+                    timeZone: "Europe/Bratislava",
+                  })}{" "}
+                  {data.settings.lastCronTickSummary ? `– ${data.settings.lastCronTickSummary}` : ""}
+                </span>
+              ) : (
+                <span className="text-amber-300">
+                  🟡 Čaká na prvý tik z cron-job.org (nastavenie nájdeš nižšie pod tlačidlom odoslania)
+                </span>
+              )}
             </p>
           </div>
 
@@ -515,6 +534,19 @@ export default function StudioOutreachPanel() {
               />
             </div>
             <div className="flex items-center justify-between gap-2">
+              <label className="text-[11px] font-bold text-slate-300">
+                Min. rozostup (min.):
+              </label>
+              <input
+                type="number"
+                min={5}
+                max={120}
+                value={minGapInput}
+                onChange={(e) => setMinGapInput(Math.max(5, Number(e.target.value) || 5))}
+                className="w-20 px-2.5 py-1 rounded-lg bg-slate-900 border border-slate-700 text-xs font-extrabold text-white text-center"
+              />
+            </div>
+            <div className="flex items-center justify-between gap-2">
               <label className="flex items-center gap-1.5 text-[11px] text-slate-300 cursor-pointer">
                 <input
                   type="checkbox"
@@ -539,6 +571,7 @@ export default function StudioOutreachPanel() {
                     action: "SAVE_SETTINGS",
                     settings: {
                       dailyLimit: dailyLimitInput,
+                      minMinutesBetweenEmails: Math.max(5, minGapInput),
                       activeHoursStart: hoursStartInput,
                       activeHoursEnd: hoursEndInput,
                       onlyWorkingDays: onlyWorkdaysInput,
@@ -971,6 +1004,7 @@ export default function StudioOutreachPanel() {
                     postAction("SAVE_AND_START", {
                       action: "SAVE_AND_ACTIVATE_CAMPAIGN",
                       dailyLimit: dailyLimitInput,
+                      minMinutesBetweenEmails: Math.max(5, minGapInput),
                       campaign: {
                         id: selectedCampaignId,
                         name: campName,
@@ -1015,80 +1049,65 @@ export default function StudioOutreachPanel() {
               </pre>
             </div>
 
-            {/* TLAČIDLÁ ODOSIELANIA DÁVKY */}
-            <div className="pt-2 border-t border-slate-800 space-y-2">
+            {/* BEZPEČNÉ DRIP ODOSLANIE (1 E-MAIL) & NÁVOD PRE CRON-JOB.ORG */}
+            <div className="pt-2 border-t border-slate-800 space-y-3">
               <div className="text-[11px] text-slate-400">
-                Manuálne odoslanie z tejto kampane (rešpektuje nastavený denný limit{" "}
-                <strong>{data.settings.dailyLimit}/deň</strong> a nikdy neodošle duplicitne obci,
-                ktorá už v tejto kampani e-mail dostala):
+                Ochrana reputácie domény: hromadné odoslanie celej dávky naraz je vypnuté. Systém
+                posiela vždy len <strong>1 e-mail</strong> s povinným rozostupom min.{" "}
+                <strong>{Math.max(5, Number(data.settings.minMinutesBetweenEmails) || 5)} min.</strong>{" "}
+                (denný limit <strong>{data.settings.dailyLimit}/deň</strong>).
               </div>
-              <div className="grid sm:grid-cols-3 gap-2.5">
-                <button
-                  type="button"
-                  disabled={
-                    busy !== null ||
-                    data.settings.sendingPaused ||
-                    data.remainingToday <= 0 ||
-                    waitingContactsInCampaign.length === 0
-                  }
-                  onClick={() =>
-                    postAction("SEND_1", {
-                      action: "SEND_BATCH",
-                      campaignId: selectedCampaignId,
-                      maxBatchSize: 1,
-                      forceIgnoreSchedule: true,
-                    })
-                  }
-                  className="py-2.5 px-3 rounded-xl bg-slate-800 hover:bg-teal-600 text-white font-extrabold text-xs cursor-pointer disabled:opacity-40"
-                >
-                  {busy === "SEND_1" ? "⏳ Odosielam..." : "🚀 Odoslať 1 obci"}
-                </button>
-                <button
-                  type="button"
-                  disabled={
-                    busy !== null ||
-                    data.settings.sendingPaused ||
-                    data.remainingToday <= 0 ||
-                    waitingContactsInCampaign.length === 0
-                  }
-                  onClick={() =>
-                    postAction("SEND_5", {
-                      action: "SEND_BATCH",
-                      campaignId: selectedCampaignId,
-                      maxBatchSize: 5,
-                      forceIgnoreSchedule: true,
-                    })
-                  }
-                  className="py-2.5 px-3 rounded-xl bg-teal-500 hover:bg-teal-400 text-slate-950 font-extrabold text-xs cursor-pointer disabled:opacity-40"
-                >
-                  {busy === "SEND_5" ? "⏳ Odosielam..." : "🚀 Odoslať dávku (5 obcí)"}
-                </button>
-                <button
-                  type="button"
-                  disabled={
-                    busy !== null ||
-                    data.settings.sendingPaused ||
-                    data.remainingToday <= 0 ||
-                    waitingContactsInCampaign.length === 0
-                  }
-                  onClick={() =>
-                    postAction("SEND_FULL", {
-                      action: "SEND_BATCH",
-                      campaignId: selectedCampaignId,
-                      maxBatchSize: data.remainingToday,
-                      forceIgnoreSchedule: true,
-                    })
-                  }
-                  className="py-2.5 px-3 rounded-xl bg-gradient-to-r from-amber-400 to-amber-500 hover:from-amber-300 hover:to-amber-400 text-slate-950 font-extrabold text-xs cursor-pointer disabled:opacity-40"
-                >
-                  {busy === "SEND_FULL"
-                    ? "⏳ Odosielam dávku..."
-                    : `🚀 Odoslať dnešnú kvótu (${Math.min(
-                        data.remainingToday,
-                        waitingContactsInCampaign.length
-                      )})`}
-                </button>
-              </div>
+              <button
+                type="button"
+                disabled={
+                  busy !== null ||
+                  data.settings.sendingPaused ||
+                  data.remainingToday <= 0 ||
+                  waitingContactsInCampaign.length === 0 ||
+                  data.cooldownWaitMinutes > 0
+                }
+                onClick={() =>
+                  postAction("SEND_1", {
+                    action: "SEND_BATCH",
+                    campaignId: selectedCampaignId,
+                    maxBatchSize: 1,
+                    forceIgnoreSchedule: true,
+                  })
+                }
+                className="w-full py-2.5 px-4 rounded-xl bg-teal-500 hover:bg-teal-400 text-slate-950 font-extrabold text-xs cursor-pointer disabled:opacity-40"
+              >
+                {busy === "SEND_1"
+                  ? "⏳ Odosielam 1 e-mail..."
+                  : data.cooldownWaitMinutes > 0
+                  ? `⏳ Čaká na rozostup (ešte ~${data.cooldownWaitMinutes} min.)`
+                  : `⚡ Odoslať 1 obci teraz (rešpektuje ${Math.max(
+                      5,
+                      Number(data.settings.minMinutesBetweenEmails) || 5
+                    )} min. rozostup)`}
+              </button>
+
+              <details className="p-3 rounded-xl bg-slate-950 border border-slate-800 text-[11px] text-slate-300">
+                <summary className="font-bold text-teal-300 cursor-pointer">
+                  🔗 Parametre pre cron-job.org (automatické odosielanie po 1 e-maile)
+                </summary>
+                <div className="mt-2 space-y-1 text-slate-400">
+                  <div>
+                    • URL:{" "}
+                    <code className="text-amber-300 font-mono">
+                      https://festivo.sk/api/cron/festivo-outreach
+                    </code>
+                  </div>
+                  <div>
+                    • Metóda: <strong className="text-white">POST</strong> (alebo GET) • Rozvrh:{" "}
+                    <strong className="text-white">každých 5 alebo 10 minút</strong> (Po–So)
+                  </div>
+                  <div>
+                    • Hlavička (Request Header):{" "}
+                    <code className="text-amber-300 font-mono">Authorization</code> →{" "}
+                    <code className="text-amber-300 font-mono">Bearer &lt;CRON_SECRET z Vercelu&gt;</code>
+                  </div>
+                </div>
+              </details>
               {data.settings.sendingPaused && (
                 <div className="text-[11px] text-amber-300 font-semibold">
                   ℹ️ Pre odoslanie najprv hore klikni na zelené tlačidlo „▶️ Spustiť / Povoliť

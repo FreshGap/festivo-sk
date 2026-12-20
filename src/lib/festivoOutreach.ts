@@ -68,7 +68,11 @@ export interface OutreachGlobalSettings {
   onlyWorkingDays: boolean;
   allowSaturday: boolean;
   deferLargeMunicipalitiesOver5000: boolean;
+  minMinutesBetweenEmails: number;
   lastRunAt: string | null;
+  lastCronTickAt: string | null;
+  lastCronTickSummary: string | null;
+  lastImapCronSyncAt: string | null;
   blockPartnerTrstin: boolean;
   blockPartnerSmolenice: boolean;
 }
@@ -92,6 +96,8 @@ export interface SafeOutreachStateForClient {
   remainingToday: number;
   inBusinessHours: boolean;
   scheduleNote: string;
+  lastSentAt: string | null;
+  cooldownWaitMinutes: number;
 }
 
 function getCipherKey(): Buffer {
@@ -308,7 +314,11 @@ function buildDefaultState(): FestivoOutreachState {
       onlyWorkingDays: true,
       allowSaturday: true,
       deferLargeMunicipalitiesOver5000: true,
+      minMinutesBetweenEmails: 5,
       lastRunAt: null,
+      lastCronTickAt: null,
+      lastCronTickSummary: null,
+      lastImapCronSyncAt: null,
       blockPartnerTrstin: true,
       blockPartnerSmolenice: true,
     },
@@ -349,6 +359,20 @@ export async function loadOutreachState(): Promise<FestivoOutreachState> {
         typeof data.settings?.deferLargeMunicipalitiesOver5000 === "boolean"
           ? data.settings.deferLargeMunicipalitiesOver5000
           : true,
+      minMinutesBetweenEmails: Math.max(
+        5,
+        Math.min(120, Number(data.settings?.minMinutesBetweenEmails) || 5)
+      ),
+      lastCronTickAt:
+        typeof data.settings?.lastCronTickAt === "string" ? data.settings.lastCronTickAt : null,
+      lastCronTickSummary:
+        typeof data.settings?.lastCronTickSummary === "string"
+          ? data.settings.lastCronTickSummary
+          : null,
+      lastImapCronSyncAt:
+        typeof data.settings?.lastImapCronSyncAt === "string"
+          ? data.settings.lastImapCronSyncAt
+          : null,
       blockPartnerTrstin:
         typeof data.settings?.blockPartnerTrstin === "boolean"
           ? data.settings.blockPartnerTrstin
@@ -421,6 +445,52 @@ export function orderEligibleContactsForCampaign(
   return [...upTo5000, ...over5000.map((x) => x.contact)];
 }
 
+/**
+ * Ochrana reputácie domény: medzi dvoma úspešne odoslanými cold e-mailmi musí uplynúť
+ * aspoň minMinutesBetweenEmails (minimum 5 minút, s malou toleranciou ~20 s na jitter cron-job.org).
+ */
+export function getEmailCooldownStatus(
+  state: Pick<FestivoOutreachState, "settings" | "sends">,
+  nowMs = Date.now()
+): {
+  ready: boolean;
+  waitMinutes: number;
+  lastSentAt: string | null;
+  minGapMinutes: number;
+} {
+  const minGapMinutes = Math.max(5, Math.min(120, Number(state.settings.minMinutesBetweenEmails) || 5));
+  let lastSentMs = 0;
+  let lastSentAt: string | null = null;
+
+  for (const s of state.sends) {
+    if (s.status !== "SENT") continue;
+    const ms = Date.parse(s.sentAt);
+    if (Number.isFinite(ms) && ms > lastSentMs) {
+      lastSentMs = ms;
+      lastSentAt = s.sentAt;
+    }
+  }
+
+  if (!lastSentMs) {
+    return { ready: true, waitMinutes: 0, lastSentAt: null, minGapMinutes };
+  }
+
+  const elapsedMinutes = (nowMs - lastSentMs) / 60000;
+  // Tolerancia 0.35 min (~21 s) pre odchýlku časovača cron-job.org pri */5 intervale
+  const effectiveThresholdMinutes = Math.max(4.6, minGapMinutes - 0.35);
+
+  if (elapsedMinutes < effectiveThresholdMinutes) {
+    return {
+      ready: false,
+      waitMinutes: Math.max(1, Math.ceil(minGapMinutes - elapsedMinutes)),
+      lastSentAt,
+      minGapMinutes,
+    };
+  }
+
+  return { ready: true, waitMinutes: 0, lastSentAt, minGapMinutes };
+}
+
 export function toSafeClientState(state: FestivoOutreachState): SafeOutreachStateForClient {
   const clock = getBratislavaClock(
     state.settings.activeHoursStart,
@@ -428,6 +498,7 @@ export function toSafeClientState(state: FestivoOutreachState): SafeOutreachStat
     state.settings.onlyWorkingDays,
     state.settings.allowSaturday
   );
+  const cooldown = getEmailCooldownStatus(state);
 
   const sentTodayCount = state.sends.filter(
     (s) => s.status === "SENT" && s.dateBratislava === clock.dateStr
@@ -450,6 +521,8 @@ export function toSafeClientState(state: FestivoOutreachState): SafeOutreachStat
     remainingToday,
     inBusinessHours: clock.allowedNow,
     scheduleNote: clock.note,
+    lastSentAt: cooldown.lastSentAt,
+    cooldownWaitMinutes: cooldown.waitMinutes,
   };
 }
 
@@ -993,6 +1066,7 @@ export async function runCampaignSendBatch(options: {
   campaignId?: string;
   maxBatchSize?: number;
   forceIgnoreSchedule?: boolean;
+  enforceDripSpacing?: boolean;
 }): Promise<{
   ok: boolean;
   skippedReason?: string;
@@ -1109,9 +1183,29 @@ export async function runCampaignSendBatch(options: {
     };
   }
 
+  // Ochrana reputácie domény: vždy max 1 e-mail na jeden drip beh a min. 5 minútový rozostup
+  const enforceDrip = options.enforceDripSpacing !== false;
+  if (enforceDrip) {
+    const cooldown = getEmailCooldownStatus(state);
+    if (!cooldown.ready) {
+      return {
+        ok: true,
+        skippedReason: `⏳ Ochrana reputácie domény: od posledného e-mailu uplynulo menej než ${cooldown.minGapMinutes} min. Ďalší e-mail môže odísť o ~${cooldown.waitMinutes} min.`,
+        sentCount: 0,
+        failedCount: 0,
+        remainingInCampaign: eligibleContacts.length,
+        state: toSafeClientState(state),
+      };
+    }
+  }
+
+  const requestedLimit = enforceDrip
+    ? 1
+    : Math.max(1, options.maxBatchSize ?? availableQuotaToday);
+
   const batchLimit = Math.min(
     availableQuotaToday,
-    Math.max(1, options.maxBatchSize ?? availableQuotaToday),
+    requestedLimit,
     eligibleContacts.length
   );
 

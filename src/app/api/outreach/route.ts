@@ -55,8 +55,9 @@ export async function POST(req: NextRequest) {
     if (action === "SEND_BATCH") {
       const res = await runCampaignSendBatch({
         campaignId: body.campaignId,
-        maxBatchSize: body.maxBatchSize ? Number(body.maxBatchSize) : undefined,
+        maxBatchSize: 1,
         forceIgnoreSchedule: Boolean(body.forceIgnoreSchedule),
+        enforceDripSpacing: true,
       });
       return NextResponse.json(res);
     }
@@ -97,6 +98,12 @@ export async function POST(req: NextRequest) {
       }
       if (typeof patch.deferLargeMunicipalitiesOver5000 === "boolean") {
         state.settings.deferLargeMunicipalitiesOver5000 = patch.deferLargeMunicipalitiesOver5000;
+      }
+      if (patch.minMinutesBetweenEmails !== undefined) {
+        state.settings.minMinutesBetweenEmails = Math.max(
+          5,
+          Math.min(120, Number(patch.minMinutesBetweenEmails) || 5)
+        );
       }
       if (typeof patch.blockPartnerTrstin === "boolean") {
         state.settings.blockPartnerTrstin = patch.blockPartnerTrstin;
@@ -198,15 +205,23 @@ export async function POST(req: NextRequest) {
         if (body.dailyLimit !== undefined) {
           state.settings.dailyLimit = Math.max(1, Math.min(100, Number(body.dailyLimit) || 20));
         }
+        if (body.minMinutesBetweenEmails !== undefined) {
+          state.settings.minMinutesBetweenEmails = Math.max(
+            5,
+            Math.min(120, Number(body.minMinutesBetweenEmails) || 5)
+          );
+        }
       }
 
       await saveOutreachState(state);
       return NextResponse.json({
         ok: true,
         message: activateNow
-          ? `Kampaň bola uložená a automat bol SPUSTENÝ (režim ${
+          ? `Kampaň bola uložená a drip automat bol SPUSTENÝ (režim ${
               state.settings.allowSaturday ? "Po–So" : "Po–Pi"
-            }, limit ${state.settings.dailyLimit}/deň, sviatky 24.–26. 12. a 1. 1. blokované). Prvá dávka odíde v najbližšom povolenom termíne.`
+            }, po 1 e-maile s rozostupom min. ${
+              state.settings.minMinutesBetweenEmails
+            } minút, max. ${state.settings.dailyLimit}/deň, sviatky 24.–26. 12. a 1. 1. blokované).`
           : "Kampaň a šablóna e-mailu boli uložené.",
         state: toSafeClientState(state),
       });
