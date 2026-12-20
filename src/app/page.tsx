@@ -393,7 +393,7 @@ export default function FestivoHomePage() {
 
   const includeGdprInDiagnostika = auditFocus.includes(GDPR_FOCUS_LABEL);
   const hasNonGdprFocus = auditFocus.some((item) => item !== GDPR_FOCUS_LABEL);
-  const isStandaloneGdpr = diagnostikaMode === "gdpr" && !hasNonGdprFocus;
+  const isStandaloneGdpr = (diagnostikaMode === "gdpr" || includeGdprInDiagnostika) && !hasNonGdprFocus;
   const diagnostikaPrice = isStandaloneGdpr ? 50 : includeGdprInDiagnostika ? 100 : 50;
 
   const openDiagnostikaForm = (mode: "obec" | "gdpr") => {
@@ -1244,8 +1244,6 @@ export default function FestivoHomePage() {
                   <div className="grid sm:grid-cols-2 gap-2.5 text-xs">
                     {[
                       "Zverejnené VZN a Smernica o VO (limit 50 000 €)",
-                      "Zverejnené VZN o nájomných bytoch (ŠFRB) a prevádzkové poriadky",
-                      "Zverejnené interné smernice (obeh dokladov, finančná kontrola)",
                       "GDPR AI Diagnostika dokumentov na webe (+50 € – ak sa nič nenájde, neplatíte)",
                     ].map((item) => (
                       <label
