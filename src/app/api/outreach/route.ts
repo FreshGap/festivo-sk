@@ -1,3 +1,5 @@
+import fs from "fs";
+import path from "path";
 import { NextRequest, NextResponse } from "next/server";
 import {
   loadOutreachState,
@@ -6,11 +8,14 @@ import {
   encryptSecret,
   verifyAndTestMailbox,
   importContactsIntoState,
+  importRowsIntoState,
   harvestMunicipalContactsFromUrls,
   runCampaignSendBatch,
+  buildDefaultOutreachCampaigns,
   type MunicipalContact,
   type OutreachCampaign,
 } from "@/lib/festivoOutreach";
+import { parseSpreadsheetBuffer } from "@/lib/spreadsheetParser";
 import { isValidEmail } from "@/lib/security";
 import { requireStudioAuth } from "@/lib/studioAuth";
 
@@ -64,7 +69,7 @@ export async function POST(req: NextRequest) {
         state.settings.activeCampaignId = String(patch.activeCampaignId);
       }
       if (patch.dailyLimit !== undefined) {
-        state.settings.dailyLimit = Math.max(1, Math.min(100, Number(patch.dailyLimit) || 18));
+        state.settings.dailyLimit = Math.max(1, Math.min(100, Number(patch.dailyLimit) || 20));
       }
       if (patch.sendingPaused !== undefined) {
         state.settings.sendingPaused = Boolean(patch.sendingPaused);
@@ -86,6 +91,12 @@ export async function POST(req: NextRequest) {
       }
       if (patch.onlyWorkingDays !== undefined) {
         state.settings.onlyWorkingDays = Boolean(patch.onlyWorkingDays);
+      }
+      if (typeof patch.allowSaturday === "boolean") {
+        state.settings.allowSaturday = patch.allowSaturday;
+      }
+      if (typeof patch.deferLargeMunicipalitiesOver5000 === "boolean") {
+        state.settings.deferLargeMunicipalitiesOver5000 = patch.deferLargeMunicipalitiesOver5000;
       }
       if (typeof patch.blockPartnerTrstin === "boolean") {
         state.settings.blockPartnerTrstin = patch.blockPartnerTrstin;
@@ -138,12 +149,13 @@ export async function POST(req: NextRequest) {
       });
     }
 
-    if (action === "SAVE_CAMPAIGN") {
+    if (action === "SAVE_CAMPAIGN" || action === "SAVE_AND_ACTIVATE_CAMPAIGN") {
       const c = body.campaign || {};
       const nowIso = new Date().toISOString();
       const name = String(c.name || "Nová kampaň pre obce").trim();
       const subjectSpintax = String(c.subjectSpintax || "").trim();
       const bodySpintax = String(c.bodySpintax || "").trim();
+      const activateNow = action === "SAVE_AND_ACTIVATE_CAMPAIGN" || Boolean(body.activateNow);
 
       if (!subjectSpintax || !bodySpintax) {
         return NextResponse.json(
@@ -152,6 +164,7 @@ export async function POST(req: NextRequest) {
         );
       }
 
+      let savedCampaignId = String(c.id || "");
       if (c.id) {
         const idx = state.campaigns.findIndex((item) => item.id === c.id);
         if (idx >= 0) {
@@ -162,6 +175,7 @@ export async function POST(req: NextRequest) {
             bodySpintax,
             updatedAt: nowIso,
           };
+          savedCampaignId = state.campaigns[idx].id;
         }
       } else {
         const newCamp: OutreachCampaign = {
@@ -174,12 +188,50 @@ export async function POST(req: NextRequest) {
         };
         state.campaigns.unshift(newCamp);
         state.settings.activeCampaignId = newCamp.id;
+        savedCampaignId = newCamp.id;
+      }
+
+      if (activateNow && savedCampaignId) {
+        state.settings.activeCampaignId = savedCampaignId;
+        state.settings.autopilotEnabled = true;
+        state.settings.sendingPaused = false;
+        if (body.dailyLimit !== undefined) {
+          state.settings.dailyLimit = Math.max(1, Math.min(100, Number(body.dailyLimit) || 20));
+        }
       }
 
       await saveOutreachState(state);
       return NextResponse.json({
         ok: true,
-        message: "Kampaň a šablóna e-mailu boli uložené.",
+        message: activateNow
+          ? `Kampaň bola uložená a automat bol SPUSTENÝ (režim ${
+              state.settings.allowSaturday ? "Po–So" : "Po–Pi"
+            }, limit ${state.settings.dailyLimit}/deň, sviatky 24.–26. 12. a 1. 1. blokované). Prvá dávka odíde v najbližšom povolenom termíne.`
+          : "Kampaň a šablóna e-mailu boli uložené.",
+        state: toSafeClientState(state),
+      });
+    }
+
+    if (action === "RESET_CAMPAIGN_DEFAULT_TEXT") {
+      const targetId = String(body.campaignId || state.settings.activeCampaignId);
+      const defaults = buildDefaultOutreachCampaigns();
+      const idx = state.campaigns.findIndex((item) => item.id === targetId);
+      if (idx < 0) {
+        return NextResponse.json({ ok: false, error: "Kampaň nebola nájdená." }, { status: 404 });
+      }
+      const isPhsr = /phsr|pro\b/i.test(targetId) || /phsr/i.test(state.campaigns[idx].name);
+      const template = isPhsr ? defaults[1] : defaults[0];
+      state.campaigns[idx] = {
+        ...state.campaigns[idx],
+        name: template.name,
+        subjectSpintax: template.subjectSpintax,
+        bodySpintax: template.bodySpintax,
+        updatedAt: new Date().toISOString(),
+      };
+      await saveOutreachState(state);
+      return NextResponse.json({
+        ok: true,
+        message: "Text kampane bol obnovený na aktuálny predvolený cenník FESTIVO.SK.",
         state: toSafeClientState(state),
       });
     }
@@ -200,6 +252,43 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({
         ok: true,
         message: "Kampaň bola odstránená (databáza kontaktov obcí zostala zachovaná).",
+        state: toSafeClientState(state),
+      });
+    }
+
+    if (action === "IMPORT_PROJECT_XLSX") {
+      const candidates = [
+        path.join(process.cwd(), "src", "data", "zoznam_obci_sr_a_z.xlsx"),
+        path.join(process.cwd(), "zoznam_obci_sr_a_z.xlsx"),
+      ];
+      const filePath = candidates.find((p) => fs.existsSync(p));
+      if (!filePath) {
+        return NextResponse.json(
+          {
+            ok: false,
+            error: "Súbor zoznam_obci_sr_a_z.xlsx sa v projekte nenašiel.",
+          },
+          { status: 404 }
+        );
+      }
+      const buf = fs.readFileSync(filePath);
+      const rows = parseSpreadsheetBuffer(buf, "zoznam_obci_sr_a_z.xlsx");
+      if (rows.length === 0) {
+        return NextResponse.json(
+          {
+            ok: false,
+            error: "V projektovom Excel súbore sa nenašli žiadne riadky s údajmi.",
+          },
+          { status: 400 }
+        );
+      }
+      const stats = importRowsIntoState(state, rows);
+      await saveOutreachState(state);
+      return NextResponse.json({
+        ok: true,
+        rowsParsed: rows.length,
+        ...stats,
+        message: `Projektový zoznam obcí SR naimportovaný: pridaných ${stats.addedCount} nových obcí, aktualizovaných ${stats.updatedCount}, preskočených ${stats.skippedCount} (bez e-mailu).`,
         state: toSafeClientState(state),
       });
     }

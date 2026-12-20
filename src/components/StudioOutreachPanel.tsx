@@ -5,6 +5,7 @@ import type {
   SafeOutreachStateForClient,
   OutreachCampaign,
 } from "@/lib/festivoOutreach";
+import { getMunicipalitySizeInfo } from "@/lib/municipalPopulation";
 
 function previewSpintaxClient(
   template: string,
@@ -69,10 +70,12 @@ export default function StudioOutreachPanel() {
   const [previewSeed, setPreviewSeed] = useState(0);
 
   // Daily Limit & Schedule Form
-  const [dailyLimitInput, setDailyLimitInput] = useState(18);
+  const [dailyLimitInput, setDailyLimitInput] = useState(20);
   const [hoursStartInput, setHoursStartInput] = useState(8);
   const [hoursEndInput, setHoursEndInput] = useState(16);
   const [onlyWorkdaysInput, setOnlyWorkdaysInput] = useState(true);
+  const [allowSaturdayInput, setAllowSaturdayInput] = useState(true);
+  const [deferOver5000Input, setDeferOver5000Input] = useState(true);
 
   // Mailbox Config Form
   const [showMailboxConfig, setShowMailboxConfig] = useState(false);
@@ -108,6 +111,11 @@ export default function StudioOutreachPanel() {
   // List Filter Tab
   const [listView, setListView] = useState<"waiting" | "sent_in_campaign" | "all_db">("waiting");
   const [searchQuery, setSearchQuery] = useState("");
+  const [visibleLimit, setVisibleLimit] = useState(100);
+
+  useEffect(() => {
+    setVisibleLimit(100);
+  }, [listView, searchQuery]);
 
   const syncFromServerState = useCallback(
     (st: SafeOutreachStateForClient, keepSelectedCampId?: string) => {
@@ -116,6 +124,8 @@ export default function StudioOutreachPanel() {
       setHoursStartInput(st.settings.activeHoursStart);
       setHoursEndInput(st.settings.activeHoursEnd);
       setOnlyWorkdaysInput(st.settings.onlyWorkingDays);
+      setAllowSaturdayInput(st.settings.allowSaturday !== false);
+      setDeferOver5000Input(st.settings.deferLargeMunicipalitiesOver5000 !== false);
 
       setMbProvider(st.mailbox.provider);
       setMbFromEmail(st.mailbox.fromEmail);
@@ -325,12 +335,30 @@ export default function StudioOutreachPanel() {
     sentRecordsInCampaign.map((s) => s.email.toLowerCase())
   );
 
-  const waitingContactsInCampaign = data.contacts.filter(
+  const rawWaitingContactsInCampaign = data.contacts.filter(
     (c) =>
       !c.unsubscribed &&
       !sentEmailsInCampaignSet.has(c.email.toLowerCase()) &&
       isPartnerBlockedClient(c, data.settings) === null
   );
+
+  const deferOver5000Active = data.settings.deferLargeMunicipalitiesOver5000 !== false;
+  const waitingUpTo5000 = rawWaitingContactsInCampaign.filter(
+    (c) => !getMunicipalitySizeInfo(c).isOver5000
+  );
+  const waitingOver5000 = rawWaitingContactsInCampaign
+    .map((contact) => ({ contact, info: getMunicipalitySizeInfo(contact) }))
+    .filter((x) => x.info.isOver5000)
+    .sort(
+      (a, b) =>
+        (a.info.population ?? Number.MAX_SAFE_INTEGER) -
+        (b.info.population ?? Number.MAX_SAFE_INTEGER)
+    )
+    .map((x) => x.contact);
+
+  const waitingContactsInCampaign = deferOver5000Active
+    ? [...waitingUpTo5000, ...waitingOver5000]
+    : rawWaitingContactsInCampaign;
 
   // Počet kampaní, v ktorých bola daná obec celkovo oslovená
   const campaignCountByEmail = new Map<string, number>();
@@ -388,6 +416,15 @@ export default function StudioOutreachPanel() {
               Správa kampaní, 1-krokový Spintax a história oslovených obcí
             </h1>
             <p className="text-xs text-slate-400 mt-0.5">{data.scheduleNote}</p>
+            <p className="text-[11px] text-teal-300/90 mt-1 font-semibold">
+              Režim: {data.settings.allowSaturday !== false ? "Po–So" : "Po–Pi"} (max.{" "}
+              {data.settings.dailyLimit}/deň ={" "}
+              {data.settings.dailyLimit * (data.settings.allowSaturday !== false ? 6 : 5)}/týždeň) •
+              🎄 Sviatky 24.–26. 12. a 1. 1. blokované •{" "}
+              {deferOver5000Active
+                ? `🏘️ Najprv obce do 5 000 obyv. (${waitingUpTo5000.length}), nad 5 000 obyv. (${waitingOver5000.length}) idú na koniec`
+                : "Všetky veľkosti obcí v poradí databázy"}
+            </p>
           </div>
 
           {/* HLAVNÝ VYPÍNAČ (STOP PRI VEĽA OBJEDNÁVKACH) */}
@@ -398,7 +435,9 @@ export default function StudioOutreachPanel() {
               onClick={() =>
                 postAction("TOGGLE_PAUSE", {
                   action: "SAVE_SETTINGS",
-                  settings: { sendingPaused: !data.settings.sendingPaused },
+                  settings: data.settings.sendingPaused
+                    ? { sendingPaused: false, autopilotEnabled: true }
+                    : { sendingPaused: true },
                 })
               }
               className={`px-5 py-3 rounded-2xl font-extrabold text-xs shadow-lg cursor-pointer transition ${
@@ -408,7 +447,7 @@ export default function StudioOutreachPanel() {
               }`}
             >
               {data.settings.sendingPaused
-                ? "▶️ Spustiť / Povoliť odosielanie e-mailov"
+                ? "▶️ Spustiť / Povoliť automatické odosielanie"
                 : "⏸️ Zastaviť odosielanie (veľa objednávok)"}
             </button>
 
@@ -488,7 +527,9 @@ export default function StudioOutreachPanel() {
                   }
                   className="accent-teal-400"
                 />
-                <span>Autopilot (Po–Pi {hoursStartInput}–{hoursEndInput}h)</span>
+                <span>
+                  Autopilot ({allowSaturdayInput ? "Po–So" : "Po–Pi"} {hoursStartInput}–{hoursEndInput}h)
+                </span>
               </label>
               <button
                 type="button"
@@ -501,6 +542,8 @@ export default function StudioOutreachPanel() {
                       activeHoursStart: hoursStartInput,
                       activeHoursEnd: hoursEndInput,
                       onlyWorkingDays: onlyWorkdaysInput,
+                      allowSaturday: allowSaturdayInput,
+                      deferLargeMunicipalitiesOver5000: deferOver5000Input,
                     },
                   })
                 }
@@ -508,6 +551,40 @@ export default function StudioOutreachPanel() {
               >
                 Uložiť limit
               </button>
+            </div>
+            <div className="flex flex-col gap-1 pt-1 border-t border-slate-800/80 text-[10px]">
+              <label className="flex items-center gap-1.5 text-slate-300 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={allowSaturdayInput}
+                  onChange={(e) => {
+                    const checked = e.target.checked;
+                    setAllowSaturdayInput(checked);
+                    postAction("SAVE_SAT", {
+                      action: "SAVE_SETTINGS",
+                      settings: { allowSaturday: checked },
+                    });
+                  }}
+                  className="accent-teal-400"
+                />
+                <span>Sobota povolená (Po–So • do {dailyLimitInput * 6}/týždeň)</span>
+              </label>
+              <label className="flex items-center gap-1.5 text-amber-200 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={deferOver5000Input}
+                  onChange={(e) => {
+                    const checked = e.target.checked;
+                    setDeferOver5000Input(checked);
+                    postAction("SAVE_DEFER_5000", {
+                      action: "SAVE_SETTINGS",
+                      settings: { deferLargeMunicipalitiesOver5000: checked },
+                    });
+                  }}
+                  className="accent-amber-400"
+                />
+                <span>Obce/mestá &gt; 5 000 obyv. až na koniec</span>
+              </label>
             </div>
           </div>
         </div>
@@ -867,24 +944,46 @@ export default function StudioOutreachPanel() {
             </div>
 
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <button
-                type="button"
-                disabled={busy !== null}
-                onClick={() =>
-                  postAction("SAVE_CAMP", {
-                    action: "SAVE_CAMPAIGN",
-                    campaign: {
-                      id: selectedCampaignId,
-                      name: campName,
-                      subjectSpintax: campSubject,
-                      bodySpintax: campBody,
-                    },
-                  })
-                }
-                className="px-5 py-2.5 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-extrabold text-xs shadow cursor-pointer"
-              >
-                💾 Uložiť text kampane
-              </button>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  disabled={busy !== null}
+                  onClick={() =>
+                    postAction("SAVE_CAMP", {
+                      action: "SAVE_CAMPAIGN",
+                      campaign: {
+                        id: selectedCampaignId,
+                        name: campName,
+                        subjectSpintax: campSubject,
+                        bodySpintax: campBody,
+                      },
+                    })
+                  }
+                  className="px-4 py-2.5 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-extrabold text-xs shadow cursor-pointer"
+                >
+                  💾 Uložiť text kampane
+                </button>
+
+                <button
+                  type="button"
+                  disabled={busy !== null}
+                  onClick={() => {
+                    postAction("SAVE_AND_START", {
+                      action: "SAVE_AND_ACTIVATE_CAMPAIGN",
+                      dailyLimit: dailyLimitInput,
+                      campaign: {
+                        id: selectedCampaignId,
+                        name: campName,
+                        subjectSpintax: campSubject,
+                        bodySpintax: campBody,
+                      },
+                    });
+                  }}
+                  className="px-4 py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-extrabold text-xs shadow cursor-pointer"
+                >
+                  🚀 Uložiť text a spustiť automat (od zajtra {allowSaturdayInput ? "Po–So" : "Po–Pi"})
+                </button>
+              </div>
 
               <button
                 type="button"
@@ -894,6 +993,14 @@ export default function StudioOutreachPanel() {
                 🎲 Náhodná variácia náhľadu
               </button>
             </div>
+
+            {waitingContactsInCampaign.length === 0 && (
+              <div className="p-3 rounded-xl bg-amber-500/15 border border-amber-400/40 text-amber-200 text-[11px] font-semibold">
+                ⚠️ V tejto kampani zatiaľ nečaká žiadna neoslovená obec! Vpravo prepni na kartu{" "}
+                <strong>„📋 CSV / Excel (.xlsx/.xls) import“</strong> a klikni na{" "}
+                <strong>„📥 Naimportovať zoznam obcí SR z projektu do databázy“</strong>.
+              </div>
+            )}
 
             {/* ŽIVÝ NÁHĽAD VÝSLEDNÉHO E-MAILU */}
             <div className="p-4 rounded-2xl bg-slate-950 border border-slate-800 space-y-2">
@@ -1102,6 +1209,41 @@ export default function StudioOutreachPanel() {
 
             {contactToolTab === "csv" && (
               <div className="space-y-4">
+                {/* 0. ZABUDOVANÝ EXCEL ZOZNAM VŠETKÝCH MIEST A OBCÍ SR */}
+                <div className="p-4 rounded-2xl bg-slate-950 border border-amber-400/40 space-y-3">
+                  <div className="text-xs font-extrabold text-amber-300">
+                    🏛️ Kompletný zoznam miest a obcí SR (A–Z) z projektu festivo.sk
+                  </div>
+                  <p className="text-[11px] text-slate-400">
+                    Zabudovaná Excel databáza <code>zoznam_obci_sr_a_z.xlsx</code> (oficiálny
+                    register ŠÚ SR + weby obcí + overené e-maily starostov a primátorov). Jedným
+                    kliknutím ju naimportuješ do kampaní (riadky bez e-mailu sa automaticky preskočia).
+                  </p>
+                  <div className="flex flex-wrap items-center gap-2.5">
+                    <button
+                      type="button"
+                      disabled={busy !== null}
+                      onClick={() =>
+                        postAction("IMPORT_PROJECT_XLSX", {
+                          action: "IMPORT_PROJECT_XLSX",
+                        })
+                      }
+                      className="px-4 py-2.5 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-extrabold text-xs cursor-pointer disabled:opacity-40"
+                    >
+                      {busy === "IMPORT_PROJECT_XLSX"
+                        ? "⏳ Importujem..."
+                        : "📥 Naimportovať zoznam obcí SR z projektu do databázy"}
+                    </button>
+                    <a
+                      href="/api/outreach/municipalities-xlsx"
+                      download="zoznam_obci_sr_a_z.xlsx"
+                      className="px-4 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 font-bold text-xs"
+                    >
+                      ⬇️ Stiahnuť Excel (zoznam_obci_sr_a_z.xlsx)
+                    </a>
+                  </div>
+                </div>
+
                 {/* 1. NAHRATIE HOTOVÉHO SÚBORU (.CSV, .XLSX, .XLS) */}
                 <div className="p-4 rounded-2xl bg-slate-950 border border-teal-500/40 space-y-3">
                   <div className="text-xs font-extrabold text-teal-300">
@@ -1281,34 +1423,68 @@ export default function StudioOutreachPanel() {
                     V tejto kampani momentálne nečaká žiadna neoslovená obec (pridaj nové kontakty
                     vyššie alebo vytvor novú kampaň pre novú ponuku).
                   </div>
-                ) : (
-                  waitingContactsInCampaign
-                    .filter(
-                      (c) =>
-                        !q ||
-                        c.municipalityName.toLowerCase().includes(q) ||
-                        c.email.toLowerCase().includes(q)
-                    )
-                    .map((c) => (
-                      <div
-                        key={c.id}
-                        className="p-3 rounded-xl bg-slate-950 border border-slate-800 flex items-center justify-between gap-3 text-xs"
-                      >
-                        <div className="min-w-0">
-                          <div className="font-bold text-white truncate">{c.municipalityName}</div>
-                          <div className="text-teal-300 text-[11px] truncate">{c.email}</div>
-                          {c.websiteUrl && (
-                            <div className="text-slate-500 text-[10px] truncate">
-                              {c.websiteUrl}
+                ) : (() => {
+                  const filtered = waitingContactsInCampaign.filter(
+                    (c) =>
+                      !q ||
+                      c.municipalityName.toLowerCase().includes(q) ||
+                      c.email.toLowerCase().includes(q)
+                  );
+                  const shown = filtered.slice(0, visibleLimit);
+                  const remaining = filtered.length - shown.length;
+                  return (
+                    <>
+                      {shown.map((c) => {
+                        const sizeInfo = getMunicipalitySizeInfo(c);
+                        return (
+                          <div
+                            key={c.id}
+                            className="p-3 rounded-xl bg-slate-950 border border-slate-800 flex items-center justify-between gap-3 text-xs"
+                          >
+                            <div className="min-w-0">
+                              <div className="font-bold text-white flex flex-wrap items-center gap-2">
+                                <span className="truncate">{c.municipalityName}</span>
+                                {sizeInfo.isOver5000 ? (
+                                  <span className="px-1.5 py-0.5 rounded bg-amber-500/20 border border-amber-500/40 text-amber-200 text-[10px] font-semibold">
+                                    🏙️ nad 5 000 obyv.
+                                    {sizeInfo.population
+                                      ? ` (${sizeInfo.population.toLocaleString("sk-SK")})`
+                                      : ""}{" "}
+                                    – koniec kampane
+                                  </span>
+                                ) : (
+                                  <span className="px-1.5 py-0.5 rounded bg-teal-500/15 border border-teal-500/35 text-teal-300 text-[10px] font-semibold">
+                                    🏘️ do 5 000 obyv.
+                                  </span>
+                                )}
+                              </div>
+                              <div className="text-teal-300 text-[11px] truncate">{c.email}</div>
+                              {c.websiteUrl && (
+                                <div className="text-slate-500 text-[10px] truncate">
+                                  {c.websiteUrl}
+                                </div>
+                              )}
                             </div>
-                          )}
-                        </div>
-                        <span className="px-2.5 py-1 rounded-lg bg-slate-900 border border-slate-700 text-[10px] text-slate-300 shrink-0">
-                          Pripravené na odoslanie
-                        </span>
-                      </div>
-                    ))
-                ))}
+                            <span className="px-2.5 py-1 rounded-lg bg-slate-900 border border-slate-700 text-[10px] text-slate-300 shrink-0">
+                              {sizeInfo.isOver5000 && deferOver5000Active
+                                ? "Na konci kampane"
+                                : "Pripravené"}
+                            </span>
+                          </div>
+                        );
+                      })}
+                      {remaining > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => setVisibleLimit((v) => v + 100)}
+                          className="w-full py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-bold text-slate-200 cursor-pointer"
+                        >
+                          Zobraziť ďalších 100 (zostáva {remaining})
+                        </button>
+                      )}
+                    </>
+                  );
+                })())}
 
               {listView === "sent_in_campaign" &&
                 (sentRecordsInCampaign.length === 0 ? (
@@ -1347,80 +1523,94 @@ export default function StudioOutreachPanel() {
                   <div className="p-6 text-center text-xs text-slate-400">
                     Databáza kontaktov obcí je zatiaľ prázdna.
                   </div>
-                ) : (
-                  data.contacts
-                    .filter(
-                      (c) =>
-                        !q ||
-                        c.municipalityName.toLowerCase().includes(q) ||
-                        c.email.toLowerCase().includes(q)
-                    )
-                    .map((c) => {
-                      const totalCampsSent = campaignCountByEmail.get(c.email.toLowerCase()) || 0;
-                      const inCurrent = sentEmailsInCampaignSet.has(c.email.toLowerCase());
-                      const partnerBlocked = isPartnerBlockedClient(c, data.settings);
-                      return (
-                        <div
-                          key={c.id}
-                          className={`p-3 rounded-xl border flex items-center justify-between gap-3 text-xs ${
-                            c.unsubscribed || partnerBlocked
-                              ? "bg-rose-950/20 border-rose-500/30 opacity-80"
-                              : "bg-slate-950 border-slate-800"
-                          }`}
-                        >
-                          <div className="min-w-0">
-                            <div className="font-bold text-white flex flex-wrap items-center gap-2">
-                              <span className="truncate">{c.municipalityName}</span>
-                              {partnerBlocked && (
-                                <span className="px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 border border-amber-500/40 text-[10px]">
-                                  🤝 Partner – zakázané kontaktovať
-                                </span>
-                              )}
-                              {c.unsubscribed && (
-                                <span className="px-1.5 py-0.5 rounded bg-rose-500/20 text-rose-300 text-[10px]">
-                                  STOP / Neoslovovať
-                                </span>
-                              )}
+                ) : (() => {
+                  const filtered = data.contacts.filter(
+                    (c) =>
+                      !q ||
+                      c.municipalityName.toLowerCase().includes(q) ||
+                      c.email.toLowerCase().includes(q)
+                  );
+                  const shown = filtered.slice(0, visibleLimit);
+                  const remaining = filtered.length - shown.length;
+                  return (
+                    <>
+                      {shown.map((c) => {
+                        const totalCampsSent = campaignCountByEmail.get(c.email.toLowerCase()) || 0;
+                        const inCurrent = sentEmailsInCampaignSet.has(c.email.toLowerCase());
+                        const partnerBlocked = isPartnerBlockedClient(c, data.settings);
+                        return (
+                          <div
+                            key={c.id}
+                            className={`p-3 rounded-xl border flex items-center justify-between gap-3 text-xs ${
+                              c.unsubscribed || partnerBlocked
+                                ? "bg-rose-950/20 border-rose-500/30 opacity-80"
+                                : "bg-slate-950 border-slate-800"
+                            }`}
+                          >
+                            <div className="min-w-0">
+                              <div className="font-bold text-white flex flex-wrap items-center gap-2">
+                                <span className="truncate">{c.municipalityName}</span>
+                                {partnerBlocked && (
+                                  <span className="px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 border border-amber-500/40 text-[10px]">
+                                    🤝 Partner – zakázané kontaktovať
+                                  </span>
+                                )}
+                                {c.unsubscribed && (
+                                  <span className="px-1.5 py-0.5 rounded bg-rose-500/20 text-rose-300 text-[10px]">
+                                    STOP / Neoslovovať
+                                  </span>
+                                )}
+                              </div>
+                              <div className="text-teal-300 text-[11px] truncate">{c.email}</div>
+                              <div className="text-[10px] text-slate-400">
+                                Oslovené celkovo v {totalCampsSent} kampaniach •{" "}
+                                {inCurrent ? "V tejto kampani: ✅ Áno" : "V tejto kampani: ⏳ Nie"}
+                              </div>
                             </div>
-                            <div className="text-teal-300 text-[11px] truncate">{c.email}</div>
-                            <div className="text-[10px] text-slate-400">
-                              Oslovené celkovo v {totalCampsSent} kampaniach •{" "}
-                              {inCurrent ? "V tejto kampani: ✅ Áno" : "V tejto kampani: ⏳ Nie"}
-                            </div>
-                          </div>
 
-                          <div className="flex items-center gap-1.5 shrink-0">
-                            <button
-                              type="button"
-                              onClick={() =>
-                                postAction("UNSUB", {
-                                  action: "TOGGLE_UNSUBSCRIBE",
-                                  contactId: c.id,
-                                })
-                              }
-                              className="px-2 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-[10px] text-slate-300 cursor-pointer"
-                              title="Prepni stav STOP / Neoslovovať"
-                            >
-                              {c.unsubscribed ? "Povoliť" : "STOP"}
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() =>
-                                postAction("DEL_C", {
-                                  action: "DELETE_CONTACT",
-                                  contactId: c.id,
-                                })
-                              }
-                              className="px-2 py-1 rounded-lg bg-slate-800 hover:bg-rose-900/60 text-[10px] text-rose-300 cursor-pointer"
-                              title="Vymazať z databázy"
-                            >
-                              ✕
-                            </button>
+                            <div className="flex items-center gap-1.5 shrink-0">
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  postAction("UNSUB", {
+                                    action: "TOGGLE_UNSUBSCRIBE",
+                                    contactId: c.id,
+                                  })
+                                }
+                                className="px-2 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-[10px] text-slate-300 cursor-pointer"
+                                title="Prepni stav STOP / Neoslovovať"
+                              >
+                                {c.unsubscribed ? "Povoliť" : "STOP"}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  postAction("DEL_C", {
+                                    action: "DELETE_CONTACT",
+                                    contactId: c.id,
+                                  })
+                                }
+                                className="px-2 py-1 rounded-lg bg-slate-800 hover:bg-rose-900/60 text-[10px] text-rose-300 cursor-pointer"
+                                title="Vymazať z databázy"
+                              >
+                                ✕
+                              </button>
+                            </div>
                           </div>
-                        </div>
-                      );
-                    })
-                ))}
+                        );
+                      })}
+                      {remaining > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => setVisibleLimit((v) => v + 100)}
+                          className="w-full py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-bold text-slate-200 cursor-pointer"
+                        >
+                          Zobraziť ďalších 100 (zostáva {remaining})
+                        </button>
+                      )}
+                    </>
+                  );
+                })())}
             </div>
           </div>
         </div>

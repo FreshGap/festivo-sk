@@ -1,10 +1,11 @@
 import crypto from "crypto";
-import nodemailer from "nodemailer";
+import nodemailer, { type Transporter } from "nodemailer";
 import { Resend } from "resend";
 import { loadFestivoJsonObject, saveFestivoJsonObject } from "./festivoStorage";
 import { isValidEmail, validatePublicTargetUrl } from "./security";
 import { crawlMunicipalWebsite } from "./municipalCrawler";
 import { parseCsvMatrix } from "./spreadsheetParser";
+import { getMunicipalitySizeInfo } from "./municipalPopulation";
 
 const OUTREACH_STORAGE_KEY = "festivo_outreach_v1.json";
 
@@ -65,6 +66,8 @@ export interface OutreachGlobalSettings {
   activeHoursStart: number;
   activeHoursEnd: number;
   onlyWorkingDays: boolean;
+  allowSaturday: boolean;
+  deferLargeMunicipalitiesOver5000: boolean;
   lastRunAt: string | null;
   blockPartnerTrstin: boolean;
   blockPartnerSmolenice: boolean;
@@ -132,6 +135,7 @@ export function getBratislavaClock(
   startHour = 8,
   endHour = 17,
   onlyWorkingDays = true,
+  allowSaturday = true,
   now = new Date()
 ) {
   const parts = new Intl.DateTimeFormat("en-US", {
@@ -155,26 +159,50 @@ export function getBratislavaClock(
   const minute = Number(get("minute") || 0);
 
   const dateStr = `${year}-${month}-${day}`;
-  const isWeekend = weekday === "Sat" || weekday === "Sun";
+  const isSaturday = weekday === "Sat";
+  const isSunday = weekday === "Sun";
+  const isWeekend = isSaturday || isSunday;
+  // Tvrdý zákaz odosielania cold e-mailov počas vianočných a novoročných sviatkov (24.–26. 12. a 1. 1.)
   const isHoliday = ["01-01", "12-24", "12-25", "12-26"].includes(`${month}-${day}`);
-  const dayAllowed = !onlyWorkingDays || (!isWeekend && !isHoliday);
+  const weekdayAllowed = !onlyWorkingDays
+    ? true
+    : !isSunday && (allowSaturday || !isSaturday);
+  const dayAllowed = !isHoliday && weekdayAllowed;
   const inHours = hour >= startHour && hour < endHour;
   const allowedNow = dayAllowed && inHours;
+  const scheduleModeLabel = onlyWorkingDays ? (allowSaturday ? "Po–So" : "Po–Pi") : "Po–Ne";
 
-  let note = `Pracovné okno aktívne (${String(hour).padStart(2, "0")}:${String(minute).padStart(
+  let note = `Odosielacie okno aktívne (${String(hour).padStart(2, "0")}:${String(minute).padStart(
     2,
     "0"
-  )} Bratislava)`;
-  if (isHoliday) note = "Sviatok – automatické odosielanie čaká na pracovný deň.";
-  else if (onlyWorkingDays && isWeekend)
-    note = "Víkend – automatické odosielanie prebieha v pracovných dňoch (Po–Pi).";
-  else if (!inHours)
+  )} Bratislava • ${scheduleModeLabel}, sviatky 24.–26. 12. a 1. 1. blokované)`;
+  if (isHoliday) {
+    note =
+      "🎄 Sviatok (24.–26. 12. / 1. 1.) – automatické odosielanie cold e-mailov je počas sviatkov zakázané.";
+  } else if (onlyWorkingDays && isSunday) {
+    note = `Nedeľa – automatické odosielanie prebieha Pondelok až ${
+      allowSaturday ? "Sobota (Po–So)" : "Piatok (Po–Pi)"
+    }.`;
+  } else if (onlyWorkingDays && isSaturday && !allowSaturday) {
+    note = "Sobota – odosielanie v sobotu je vypnuté (iba Po–Pi).";
+  } else if (!inHours) {
     note = `Mimo nastavených hodín (${String(hour).padStart(2, "0")}:${String(minute).padStart(
       2,
       "0"
-    )}, okno ${startHour}:00–${endHour}:00).`;
+    )}, okno ${startHour}:00–${endHour}:00 • režim ${scheduleModeLabel}).`;
+  }
 
-  return { dateStr, hour, minute, isWeekend, allowedNow, note };
+  return {
+    dateStr,
+    hour,
+    minute,
+    isSaturday,
+    isSunday,
+    isWeekend,
+    isHoliday,
+    allowedNow,
+    note,
+  };
 }
 
 export function resolveMunicipalSpintax(
@@ -210,44 +238,18 @@ export function resolveMunicipalSpintax(
   return out.replace(/\r\n/g, "\n").trim();
 }
 
-function buildDefaultState(): FestivoOutreachState {
+export function buildDefaultOutreachCampaigns(): OutreachCampaign[] {
   const nowIso = new Date().toISOString();
   const camp1Id = "camp-diagnostika-vzn-vo";
   const camp2Id = "camp-phsr-799";
 
-  return {
-    settings: {
-      activeCampaignId: camp1Id,
-      dailyLimit: 18,
-      sendingPaused: true, // Predvolene pozastavené, kým si používateľ nenastaví svoj Zoho e-mail
-      autopilotEnabled: false,
-      activeHoursStart: 8,
-      activeHoursEnd: 16,
-      onlyWorkingDays: true,
-      lastRunAt: null,
-      blockPartnerTrstin: true,
-      blockPartnerSmolenice: true,
-    },
-    mailbox: {
-      provider: "smtp",
-      fromEmail: "info@festivo.sk",
-      displayName: "Festivo.sk pre Samosprávy",
-      replyTo: "info@festivo.sk",
-      smtpHost: "smtppro.zoho.eu",
-      smtpPort: 465,
-      smtpSecure: true,
-      smtpUser: "info@festivo.sk",
-      encryptedPass: "",
-      verifiedAt: null,
-      lastError: null,
-    },
-    campaigns: [
-      {
-        id: camp1Id,
-        name: "Kampaň 1: AI Diagnostika (50 €), GDPR (50 €) & VZN/Smernice (od 99 €)",
-        subjectSpintax:
-          "{Kontrola povinných VZN, smernice o VO (50 000 €) a GDPR|Prehľad legislatívnych povinností a GDPR na webe|Aktualizácia VZN, smerníc a kontrola GDPR} – {{obec}}",
-        bodySpintax: `{{oslovenie}},
+  return [
+    {
+      id: camp1Id,
+      name: "Kampaň 1: AI Diagnostika (50 €), GDPR (50 €) & VZN/Smernice (od 99 €)",
+      subjectSpintax:
+        "{Kontrola povinných VZN, smernice o VO (50 000 €) a GDPR|Prehľad legislatívnych povinností a GDPR na webe|Aktualizácia VZN, smerníc a kontrola GDPR} – {{obec}}",
+      bodySpintax: `{{oslovenie}},
 
 {dovoľte mi krátko sa Vám ozvať ako kolega z praxe samosprávy|ozývam sa Vám stručne z praxe obecného úradu a účtovníctva verejnej správy}. Niekoľko rokov som pôsobil priamo na obecnom úrade (majetok, obecné nájomné byty ŠFRB, zmluvy) a aktuálne sa venujem účtovníctvu vo verejnej správe.
 
@@ -265,15 +267,15 @@ Tím FESTIVO.SK
 Partner pre modernú samosprávu, predpisy a procesy
 Web: https://festivo.sk
 (Ak si neželáte dostávať informácie pre samosprávy, odpíšte prosím slovom STOP.)`,
-        createdAt: nowIso,
-        updatedAt: nowIso,
-      },
-      {
-        id: camp2Id,
-        name: "Kampaň 2: Program rozvoja obce – PHSR / PRO za 799 €",
-        subjectSpintax:
-          "{Program hospodárskeho a sociálneho rozvoja (PHSR / PRO)|Aktualizácia PHSR / Programu rozvoja pre eurofondy a dotácie} – {{obec}}",
-        bodySpintax: `{{oslovenie}},
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    },
+    {
+      id: camp2Id,
+      name: "Kampaň 2: Program rozvoja obce – PHSR / PRO za 799 €",
+      subjectSpintax:
+        "{Program hospodárskeho a sociálneho rozvoja (PHSR / PRO)|Aktualizácia PHSR / Programu rozvoja pre eurofondy a dotácie} – {{obec}}",
+      bodySpintax: `{{oslovenie}},
 
 {chystáte sa v najbližšom období žiadať o dotácie z Envirofondu, ŠFRB alebo z Programu Slovensko|plánujete v obci nové investičné projekty financované z dotácií a eurofondov}? Podmienkou každej žiadosti je platný Program hospodárskeho rozvoja a sociálneho rozvoja obce (PHSR / PRO) so zapísaným zásobníkom projektov.
 
@@ -286,10 +288,44 @@ S úctou,
 Tím FESTIVO.SK
 https://festivo.sk
 (Ak si neželáte dostávať ďalšie správy, odpíšte prosím STOP.)`,
-        createdAt: nowIso,
-        updatedAt: nowIso,
-      },
-    ],
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    },
+  ];
+}
+
+function buildDefaultState(): FestivoOutreachState {
+  const defaultCampaigns = buildDefaultOutreachCampaigns();
+
+  return {
+    settings: {
+      activeCampaignId: defaultCampaigns[0].id,
+      dailyLimit: 20,
+      sendingPaused: true, // Predvolene pozastavené, kým si používateľ nenastaví svoj Zoho e-mail
+      autopilotEnabled: false,
+      activeHoursStart: 8,
+      activeHoursEnd: 16,
+      onlyWorkingDays: true,
+      allowSaturday: true,
+      deferLargeMunicipalitiesOver5000: true,
+      lastRunAt: null,
+      blockPartnerTrstin: true,
+      blockPartnerSmolenice: true,
+    },
+    mailbox: {
+      provider: "smtp",
+      fromEmail: "info@festivo.sk",
+      displayName: "Festivo.sk pre Samosprávy",
+      replyTo: "info@festivo.sk",
+      smtpHost: "smtppro.zoho.eu",
+      smtpPort: 465,
+      smtpSecure: true,
+      smtpUser: "info@festivo.sk",
+      encryptedPass: "",
+      verifiedAt: null,
+      lastError: null,
+    },
+    campaigns: defaultCampaigns,
     contacts: [],
     sends: [],
   };
@@ -305,6 +341,14 @@ export async function loadOutreachState(): Promise<FestivoOutreachState> {
     settings: {
       ...fallback.settings,
       ...(data.settings || {}),
+      allowSaturday:
+        typeof data.settings?.allowSaturday === "boolean"
+          ? data.settings.allowSaturday
+          : true,
+      deferLargeMunicipalitiesOver5000:
+        typeof data.settings?.deferLargeMunicipalitiesOver5000 === "boolean"
+          ? data.settings.deferLargeMunicipalitiesOver5000
+          : true,
       blockPartnerTrstin:
         typeof data.settings?.blockPartnerTrstin === "boolean"
           ? data.settings.blockPartnerTrstin
@@ -351,11 +395,38 @@ export async function saveOutreachState(
   return saveFestivoJsonObject(OUTREACH_STORAGE_KEY, state);
 }
 
+/**
+ * Zoradí čakajúce obce v kampani tak, aby obce do 5 000 obyvateľov odišli ako prvé
+ * a mestá/obce nad 5 000 obyvateľov (vrátane Bratislavy a Košíc) boli zaradené až na koniec kampane.
+ */
+export function orderEligibleContactsForCampaign(
+  contacts: MunicipalContact[],
+  deferLargeOver5000: boolean
+): MunicipalContact[] {
+  if (!deferLargeOver5000) return contacts;
+  const upTo5000: MunicipalContact[] = [];
+  const over5000: Array<{ contact: MunicipalContact; pop: number }> = [];
+
+  for (const c of contacts) {
+    const info = getMunicipalitySizeInfo(c);
+    if (info.isOver5000) {
+      over5000.push({ contact: c, pop: info.population ?? Number.MAX_SAFE_INTEGER });
+    } else {
+      upTo5000.push(c);
+    }
+  }
+
+  // Mestá/obce nad 5 000 obyvateľov radíme na konci od najmenších (~5 035) po najväčšie veľkomestá
+  over5000.sort((a, b) => a.pop - b.pop);
+  return [...upTo5000, ...over5000.map((x) => x.contact)];
+}
+
 export function toSafeClientState(state: FestivoOutreachState): SafeOutreachStateForClient {
   const clock = getBratislavaClock(
     state.settings.activeHoursStart,
     state.settings.activeHoursEnd,
-    state.settings.onlyWorkingDays
+    state.settings.onlyWorkingDays,
+    state.settings.allowSaturday
   );
 
   const sentTodayCount = state.sends.filter(
@@ -391,8 +462,19 @@ async function dispatchSingleEmail(params: {
   inReplyTo?: string;
   references?: string;
   replyToOverride?: string;
+  sharedTransporter?: Transporter;
 }): Promise<{ ok: boolean; error?: string }> {
-  const { mailbox, to, subject, text, html, inReplyTo, references, replyToOverride } = params;
+  const {
+    mailbox,
+    to,
+    subject,
+    text,
+    html,
+    inReplyTo,
+    references,
+    replyToOverride,
+    sharedTransporter,
+  } = params;
 
   if (mailbox.provider === "resend") {
     const apiKey = process.env.RESEND_API_KEY;
@@ -438,15 +520,17 @@ async function dispatchSingleEmail(params: {
   }
 
   try {
-    const transporter = nodemailer.createTransport({
-      host,
-      port,
-      secure,
-      auth: { user, pass },
-      connectionTimeout: 12000,
-      greetingTimeout: 12000,
-      socketTimeout: 15000,
-    });
+    const transporter =
+      sharedTransporter ||
+      nodemailer.createTransport({
+        host,
+        port,
+        secure,
+        auth: { user, pass },
+        connectionTimeout: 12000,
+        greetingTimeout: 12000,
+        socketTimeout: 15000,
+      });
 
     await transporter.sendMail({
       from: `"${(mailbox.displayName || "Festivo.sk").replace(/"/g, "")}" <${fromEmail}>`,
@@ -587,6 +671,7 @@ export function importRowsIntoState(
   let addedCount = 0;
   let updatedCount = 0;
   let skippedCount = 0;
+  const newlyAdded: MunicipalContact[] = [];
 
   if (!rows || rows.length === 0) {
     return { addedCount, updatedCount, skippedCount };
@@ -681,7 +766,7 @@ export function importRowsIntoState(
     const salutation =
       (colSalutation >= 0 && rawCells[colSalutation]) ||
       nonSpecialCells[1] ||
-      (/^mesto\b/i.test(municipalityName)
+      (/^mesto\b/i.test(municipalityName) || /prim[aá]tor/i.test(cleanEmail)
         ? "Vážený pán primátor / pani primátorka"
         : "Vážený pán starosta / pani starostka");
 
@@ -711,10 +796,14 @@ export function importRowsIntoState(
         unsubscribed: false,
         createdAt: new Date().toISOString(),
       };
-      state.contacts.unshift(newContact);
+      newlyAdded.push(newContact);
       existingByEmail.set(cleanEmail, newContact);
       addedCount++;
     }
+  }
+
+  if (newlyAdded.length > 0) {
+    state.contacts.unshift(...newlyAdded);
   }
 
   return { addedCount, updatedCount, skippedCount };
@@ -929,8 +1018,21 @@ export async function runCampaignSendBatch(options: {
   const clock = getBratislavaClock(
     state.settings.activeHoursStart,
     state.settings.activeHoursEnd,
-    state.settings.onlyWorkingDays
+    state.settings.onlyWorkingDays,
+    state.settings.allowSaturday
   );
+
+  // Sviatky (24.–26. 12. a 1. 1.) blokujú hromadné cold e-maily VŽDY
+  if (clock.isHoliday) {
+    return {
+      ok: true,
+      skippedReason: clock.note,
+      sentCount: 0,
+      failedCount: 0,
+      remainingInCampaign: 0,
+      state: toSafeClientState(state),
+    };
+  }
 
   if (!options.forceIgnoreSchedule && !clock.allowedNow) {
     return {
@@ -982,12 +1084,17 @@ export async function runCampaignSendBatch(options: {
       .map((s) => s.email.toLowerCase())
   );
 
-  const eligibleContacts = state.contacts.filter(
+  const rawEligibleContacts = state.contacts.filter(
     (c) =>
       !c.unsubscribed &&
       isValidEmail(c.email) &&
       !alreadySentInThisCampaign.has(c.email.toLowerCase()) &&
       isPartnerMunicipalityBlocked(c, state.settings) === null
+  );
+
+  const eligibleContacts = orderEligibleContactsForCampaign(
+    rawEligibleContacts,
+    state.settings.deferLargeMunicipalitiesOver5000
   );
 
   if (eligibleContacts.length === 0) {
@@ -1012,54 +1119,94 @@ export async function runCampaignSendBatch(options: {
   let sentCount = 0;
   let failedCount = 0;
 
-  for (let i = 0; i < toProcess.length; i++) {
-    const contact = toProcess[i];
-    const resolvedSubject = resolveMunicipalSpintax(campaign.subjectSpintax, {
-      obec: contact.municipalityName,
-      oslovenie: contact.salutation,
-      web: contact.websiteUrl || "Vášho obecného webu",
-    });
-    const resolvedBody = resolveMunicipalSpintax(campaign.bodySpintax, {
-      obec: contact.municipalityName,
-      oslovenie: contact.salutation,
-      web: contact.websiteUrl || "Vášho obecného webu",
-    });
+  // Pri SMTP dávke použijeme jedno zdieľané spojenie (pool), aby 20 e-mailov prebehlo výrazne pod 60s limit
+  let sharedTransporter: Transporter | undefined;
+  if (state.mailbox.provider === "smtp") {
+    const host = (state.mailbox.smtpHost || process.env.SMTP_HOST || "smtp.zoho.eu").trim();
+    const port = Number(state.mailbox.smtpPort || process.env.SMTP_PORT || 465);
+    const secure = port === 465 ? true : Boolean(state.mailbox.smtpSecure);
+    const user = (
+      state.mailbox.smtpUser ||
+      state.mailbox.fromEmail ||
+      process.env.SMTP_USER ||
+      ""
+    ).trim();
+    const pass = (decryptSecret(state.mailbox.encryptedPass) || process.env.SMTP_PASS || "").trim();
+    if (user && pass) {
+      sharedTransporter = nodemailer.createTransport({
+        pool: true,
+        maxConnections: 1,
+        maxMessages: 50,
+        host,
+        port,
+        secure,
+        auth: { user, pass },
+        connectionTimeout: 12000,
+        greetingTimeout: 12000,
+        socketTimeout: 15000,
+      });
+    }
+  }
 
-    const res = await dispatchSingleEmail({
-      mailbox: state.mailbox,
-      to: contact.email,
-      subject: resolvedSubject,
-      text: resolvedBody,
-    });
+  try {
+    for (let i = 0; i < toProcess.length; i++) {
+      const contact = toProcess[i];
+      const resolvedSubject = resolveMunicipalSpintax(campaign.subjectSpintax, {
+        obec: contact.municipalityName,
+        oslovenie: contact.salutation,
+        web: contact.websiteUrl || "Vášho obecného webu",
+      });
+      const resolvedBody = resolveMunicipalSpintax(campaign.bodySpintax, {
+        obec: contact.municipalityName,
+        oslovenie: contact.salutation,
+        web: contact.websiteUrl || "Vášho obecného webu",
+      });
 
-    const record: CampaignSendRecord = {
-      id: crypto.randomUUID(),
-      campaignId: campaign.id,
-      campaignName: campaign.name,
-      contactId: contact.id,
-      municipalityName: contact.municipalityName,
-      email: contact.email.toLowerCase(),
-      subject: resolvedSubject,
-      status: res.ok ? "SENT" : "FAILED",
-      errorMessage: res.error,
-      sentAt: new Date().toISOString(),
-      dateBratislava: clock.dateStr,
-    };
+      const res = await dispatchSingleEmail({
+        mailbox: state.mailbox,
+        to: contact.email,
+        subject: resolvedSubject,
+        text: resolvedBody,
+        sharedTransporter,
+      });
 
-    state.sends.unshift(record);
+      const record: CampaignSendRecord = {
+        id: crypto.randomUUID(),
+        campaignId: campaign.id,
+        campaignName: campaign.name,
+        contactId: contact.id,
+        municipalityName: contact.municipalityName,
+        email: contact.email.toLowerCase(),
+        subject: resolvedSubject,
+        status: res.ok ? "SENT" : "FAILED",
+        errorMessage: res.error,
+        sentAt: new Date().toISOString(),
+        dateBratislava: clock.dateStr,
+      };
 
-    if (res.ok) {
-      sentCount++;
-      alreadySentInThisCampaign.add(contact.email.toLowerCase());
-      // Prirodzený krátky rozostup medzi e-mailmi v dávke (1,2 s), aby Zoho SMTP nehlásilo rate-limit
-      if (i < toProcess.length - 1) {
-        await new Promise((r) => setTimeout(r, 1200));
+      state.sends.unshift(record);
+
+      if (res.ok) {
+        sentCount++;
+        alreadySentInThisCampaign.add(contact.email.toLowerCase());
+        // Prirodzený rozostup medzi e-mailmi v dávke (0,75 s) pri zdieľanom spojení
+        if (i < toProcess.length - 1) {
+          await new Promise((r) => setTimeout(r, 750));
+        }
+      } else {
+        failedCount++;
+        state.mailbox.lastError = res.error || "Chyba pri odosielaní";
+        // Ak zlyhá autentifikácia SMTP hneď na prvom e-maile, zastav dávku
+        if (sentCount === 0) break;
       }
-    } else {
-      failedCount++;
-      state.mailbox.lastError = res.error || "Chyba pri odosielaní";
-      // Ak zlyhá autentifikácia SMTP hneď na prvom e-maile, zastav dávku
-      if (sentCount === 0) break;
+    }
+  } finally {
+    if (sharedTransporter) {
+      try {
+        sharedTransporter.close();
+      } catch {
+        // ignore close error
+      }
     }
   }
 

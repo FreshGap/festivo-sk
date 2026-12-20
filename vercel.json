@@ -3,7 +3,7 @@
   "crons": [
     {
       "path": "/api/cron/festivo-outreach",
-      "schedule": "0 8 * * 1-5"
+      "schedule": "0 8 * * 1-6"
     }
   ]
 }
