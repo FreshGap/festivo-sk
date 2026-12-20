@@ -195,9 +195,9 @@ export default function ObchodnePodmienkyPage() {
               sa k nim žiadna ďalšia daň.
             </p>
             <p>
-              2. <strong>Garancia „Bez nálezu = 0 €“ pri GDPR AI Diagnostike (30 €):</strong> Cena
+              2. <strong>Garancia „Bez nálezu = 0 €“ pri GDPR AI Diagnostike (50 €):</strong> Cena
               za hĺbkovú GDPR AI Diagnostiku webového sídla a zverejnených PDF dokumentov obce je{" "}
-              <strong>30 €</strong>. Poskytovateľ garantuje, že ak počas výkonu GDPR AI Diagnostiky
+              <strong>50 €</strong>. Poskytovateľ garantuje, že ak počas výkonu GDPR AI Diagnostiky
               nebude na webovom sídle Objednávateľa identifikovaný žiadny GDPR incident ani
               nedostatok, Poskytovateľ túto službu Objednávateľovi{" "}
               <strong>nebude fakturovať (0 €)</strong>.
@@ -223,7 +223,7 @@ export default function ObchodnePodmienkyPage() {
                         <span className="text-slate-500">(garancia: 0 €, ak sa nič nenájde)</span>
                       </td>
                       <td className="px-4 py-2.5 text-right font-extrabold text-slate-900 whitespace-nowrap">
-                        30 €
+                        50 €
                       </td>
                     </tr>
                     <tr>
@@ -360,7 +360,7 @@ export default function ObchodnePodmienkyPage() {
             <ul className="list-disc pl-6 space-y-1">
               <li>
                 <strong>Diagnostiky:</strong> GDPR AI Diagnostika webu a zverejnených dokumentov
-                (30 €, bez nálezu 0 €) a AI Diagnostika webu, zverejnených povinných dokumentov
+                (50 €, bez nálezu 0 €) a AI Diagnostika webu, zverejnených povinných dokumentov
                 (50 €).
               </li>
               <li>

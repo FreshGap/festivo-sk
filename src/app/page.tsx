@@ -197,7 +197,7 @@ const SERVICE_CATALOG: ServiceItem[] = [
     title: "GDPR AI Diagnostika webu a zverejnených dokumentov",
     subtitle:
       "Hĺbkové prehľadanie webu a PDF príloh. Garancia: ak sa nenájde žiadny incident, neplatíte!",
-    price: 30,
+    price: 50,
     deliverables: [
       "Hĺbkové prehľadanie podstránok a zverejnených PDF dokumentov (zmluvy, faktúry, uznesenia, zápisnice OZ)",
       "Odhalenie nezákonne zverejnených rodných čísel, dátumov narodenia, čísel OP, súkromných kontaktov a neanonymizovaných skenov",
@@ -289,7 +289,7 @@ export default function FestivoHomePage() {
 
   // Lead Form State
   const GDPR_FOCUS_LABEL =
-    "GDPR AI Diagnostika dokumentov na webe (+30 € – ak sa nič nenájde, neplatíte)";
+    "GDPR AI Diagnostika dokumentov na webe (+50 € – ak sa nič nenájde, neplatíte)";
   const [diagnostikaMode, setDiagnostikaMode] = useState<"obec" | "gdpr">("obec");
   const [orgName, setOrgName] = useState("");
   const [domainOrIco, setDomainOrIco] = useState("");
@@ -394,7 +394,7 @@ export default function FestivoHomePage() {
   const includeGdprInDiagnostika = auditFocus.includes(GDPR_FOCUS_LABEL);
   const hasNonGdprFocus = auditFocus.some((item) => item !== GDPR_FOCUS_LABEL);
   const isStandaloneGdpr = diagnostikaMode === "gdpr" && !hasNonGdprFocus;
-  const diagnostikaPrice = isStandaloneGdpr ? 30 : includeGdprInDiagnostika ? 80 : 50;
+  const diagnostikaPrice = isStandaloneGdpr ? 50 : includeGdprInDiagnostika ? 100 : 50;
 
   const openDiagnostikaForm = (mode: "obec" | "gdpr") => {
     setDiagnostikaMode(mode);
@@ -565,13 +565,21 @@ export default function FestivoHomePage() {
             </Link>
           </nav>
 
-          <div className="flex items-center gap-3 shrink-0">
-            <a
-              href="#ai-audit-form"
-              className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-gradient-to-r from-blue-900 to-teal-600 hover:from-blue-800 hover:to-teal-500 text-white font-bold text-sm whitespace-nowrap shadow-md shadow-teal-900/15 transition transform hover:-translate-y-0.5"
+          <div className="flex items-center gap-2 sm:gap-3 shrink-0">
+            <button
+              type="button"
+              onClick={() => openDiagnostikaForm("obec")}
+              className="inline-flex items-center gap-1.5 sm:gap-2 px-3 sm:px-5 py-2 sm:py-2.5 rounded-xl bg-gradient-to-r from-blue-900 to-teal-600 hover:from-blue-800 hover:to-teal-500 text-white font-bold text-xs sm:text-sm whitespace-nowrap shadow-md shadow-teal-900/15 transition transform hover:-translate-y-0.5 cursor-pointer"
             >
               <span>🔍 AI Diagnostika</span>
-            </a>
+            </button>
+            <button
+              type="button"
+              onClick={() => openDiagnostikaForm("gdpr")}
+              className="inline-flex items-center gap-1.5 sm:gap-2 px-3 sm:px-5 py-2 sm:py-2.5 rounded-xl bg-gradient-to-r from-rose-600 to-pink-600 hover:from-rose-500 hover:to-pink-500 text-white font-bold text-xs sm:text-sm whitespace-nowrap shadow-md shadow-rose-900/15 transition transform hover:-translate-y-0.5 cursor-pointer"
+            >
+              <span>🛡️ GDPR Skener</span>
+            </button>
           </div>
         </div>
       </header>
@@ -617,7 +625,7 @@ export default function FestivoHomePage() {
                   onClick={() => openDiagnostikaForm("gdpr")}
                   className="px-6 py-4 rounded-2xl bg-gradient-to-r from-rose-500 to-pink-600 hover:from-rose-400 hover:to-pink-500 text-white font-extrabold text-sm sm:text-base shadow-lg shadow-rose-500/25 transition transform hover:-translate-y-0.5 cursor-pointer"
                 >
-                  🛡️ GDPR diagnostika webu za 30 €
+                  🛡️ GDPR diagnostika webu za 50 €
                 </button>
                 <a
                   href="#kalkulacka"
@@ -703,7 +711,7 @@ export default function FestivoHomePage() {
                       </div>
                       <p className="text-xs text-slate-300 mt-1">
                         AI Diagnostika legislatívnych povinností obce (50 €) a hĺbková GDPR kontrola
-                        dokumentov na webe (30 € – 0 € ak bez nálezu).
+                        dokumentov na webe (50 € – 0 € ak bez nálezu).
                       </p>
                     </div>
                   </div>
@@ -1103,7 +1111,7 @@ export default function FestivoHomePage() {
                       : "text-slate-400 hover:text-white"
                   }`}
                 >
-                  🛡️ GDPR diagnostika webu (30 €)
+                  🛡️ GDPR diagnostika webu (50 €)
                 </button>
               </div>
               <div>
@@ -1115,13 +1123,13 @@ export default function FestivoHomePage() {
                   }`}
                 >
                   {isStandaloneGdpr
-                    ? "GDPR AI Diagnostika webu a PDF dokumentov • 30 € (0 € ak bez nálezu)"
+                    ? "GDPR AI Diagnostika webu a PDF dokumentov • 50 € (0 € ak bez nálezu)"
                     : "AI Diagnostika plnenia legislatívnych povinností • 50 € (konečná cena)"}
                 </span>
               </div>
               <h2 className="text-2xl sm:text-4xl font-extrabold">
                 {isStandaloneGdpr
-                  ? "GDPR diagnostika webu vašej obce za 30 €"
+                  ? "GDPR diagnostika webu vašej obce za 50 €"
                   : "AI Diagnostika vašej obce za 50 €"}
               </h2>
               <p className="text-slate-300 text-sm mt-2">
@@ -1138,7 +1146,7 @@ export default function FestivoHomePage() {
                   <>
                     Zadajte doménu alebo názov obce. Preveríme verejne zverejnené VZN, Smernicu o
                     verejnom obstarávaní (limit 50 000 €) a povinné dokumenty obce.{" "}
-                    Pri doplnkovej GDPR kontrole (+30 €) platíte len vtedy, ak sa nájde reálny
+                    Pri doplnkovej GDPR kontrole (+50 €) platíte len vtedy, ak sa nájde reálny
                     incident.
                   </>
                 )}
@@ -1238,7 +1246,7 @@ export default function FestivoHomePage() {
                       "Zverejnené VZN a Smernica o VO (limit 50 000 €)",
                       "Zverejnené VZN o nájomných bytoch (ŠFRB) a prevádzkové poriadky",
                       "Zverejnené interné smernice (obeh dokladov, finančná kontrola)",
-                      "GDPR AI Diagnostika dokumentov na webe (+30 € – ak sa nič nenájde, neplatíte)",
+                      "GDPR AI Diagnostika dokumentov na webe (+50 € – ak sa nič nenájde, neplatíte)",
                     ].map((item) => (
                       <label
                         key={item}
@@ -1310,7 +1318,7 @@ export default function FestivoHomePage() {
                   {submitting
                     ? "Odosielam do systému Festivo..."
                     : isStandaloneGdpr
-                    ? "🛡️ Objednať GDPR diagnostiku webu za 30 € (0 € ak bez nálezu)"
+                    ? "🛡️ Objednať GDPR diagnostiku webu za 50 € (0 € ak bez nálezu)"
                     : `🚀 Objednať AI Diagnostiku${
                         includeGdprInDiagnostika ? " + GDPR kontrolu" : ""
                       } za ${diagnostikaPrice} €`}

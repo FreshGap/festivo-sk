@@ -244,7 +244,7 @@ function buildDefaultState(): FestivoOutreachState {
     campaigns: [
       {
         id: camp1Id,
-        name: "Kampaň 1: AI Diagnostika (50 €), GDPR (30 €) & VZN/Smernice (od 99 €)",
+        name: "Kampaň 1: AI Diagnostika (50 €), GDPR (50 €) & VZN/Smernice (od 99 €)",
         subjectSpintax:
           "{Kontrola povinných VZN, smernice o VO (50 000 €) a GDPR|Prehľad legislatívnych povinností a GDPR na webe|Aktualizácia VZN, smerníc a kontrola GDPR} – {{obec}}",
         bodySpintax: `{{oslovenie}},
@@ -253,7 +253,7 @@ function buildDefaultState(): FestivoOutreachState {
 
 V projekte FESTIVO.SK (https://festivo.sk) dnes spájame túto prax z úradu s AI nástrojmi a pomáhame obciam {dať do 100 % poriadku predpisy a web bez zbytočnej byrokracie|odbremeniť úrad od prácnej tvorby smerníc, VZN a kontrol}:
 
-• Hĺbková GDPR AI Diagnostika webu a zverejnených PDF dokumentov {{web}} za 30 € ({ak sa na webe nenájde žiadny incident, neplatíte nič – 0 €|s férovou garanciou: bez nálezu neplatíte nič}).
+• Hĺbková GDPR AI Diagnostika webu a zverejnených PDF dokumentov {{web}} za 50 € ({ak sa na webe nenájde žiadny incident, neplatíte nič – 0 €|s férovou garanciou: bez nálezu neplatíte nič}).
 • Kompletná AI Diagnostika povinných VZN a interných smerníc obce za 50 € (konečná cena – nie sme platcom DPH).
 • Vypracovanie alebo aktualizácia jednotlivých VZN a účtovných/interných smerníc presne na mieru {{obec}} od 99 € / 129 € / 179 € (Smernica o VO do 50 000 € a Registratúrny poriadok za 249 €, vrátane dôvodovej správy, návrhu uznesenia OZ a krycích listov finančnej kontroly).
 

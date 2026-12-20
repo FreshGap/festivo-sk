@@ -123,7 +123,7 @@ OVERENÉ FAKTY O PROJEKTE FESTIVO.SK (Služby pre slovenské obce a mestá):
 - Platba pre samosprávy: štandardne na faktúru so splatnosťou 14 dní po dodaní.
 
 AKTUÁLNY CENNÍK A SLUŽBY FESTIVO.SK:
-1. GDPR AI Diagnostika webu a zverejnených dokumentov (preverenie zverejnených zmlúv, faktúr, uznesení a PDF dokumentov od účinnosti GDPR 25. 5. 2018 – rodné čísla, dátumy narodenia, OP, podpisy a IBAN FO): 30 € (garancia: 0 €, ak sa na webe nenájde žiadny GDPR incident!).
+1. GDPR AI Diagnostika webu a zverejnených dokumentov (preverenie zverejnených zmlúv, faktúr, uznesení a PDF dokumentov od účinnosti GDPR 25. 5. 2018 – rodné čísla, dátumy narodenia, OP, podpisy a IBAN FO): 50 € (garancia: 0 €, ak sa na webe nenájde žiadny GDPR incident!).
 2. AI Diagnostika webu, zverejnených povinných dokumentov (kontrola povinných VZN, interných a účtovných smerníc, PHSR/PRO, KPSS, krízových plánov a webových povinností obce): 50 € (konečná cena).
 3. Vypracovanie a aktualizácia VZN, smerníc, poriadkov a povinných plánov na mieru (dodanie v PDF aj editovateľnom Word DOCX vrátane dôvodovej správy a návrhu uznesenia OZ pri VZN, resp. krycieho listu ZFK pri smernici):
    – Kategória 99 € / dok.: VZN o trhovom poriadku; VZN o udržiavaní čistoty, zeleni a čase predaja; Prevádzkový poriadok multifunkčného ihriska.
@@ -378,7 +378,7 @@ function classifyWithSlovakMunicipalNlp(params: {
   if (hasBuyingIntent) {
     const detectedItems: string[] = [];
     if (mentionsDiag) detectedItems.push("AI Diagnostika obce (50 €) / VZN a smernice podľa kategórie (od 99 € do 249 €)");
-    if (mentionsGdpr) detectedItems.push("GDPR diagnostika webu (30 €, alebo 0 € ak sa nenájde incident)");
+    if (mentionsGdpr) detectedItems.push("GDPR diagnostika webu (50 €, alebo 0 € ak sa nenájde incident)");
     if (mentionsPhsr) detectedItems.push("PHSR / Program rozvoja obce (799 €)");
     if (mentionsPausal) detectedItems.push("Strážca termínov povinných revízií a kontrol (50 € / mes.)");
     if (detectedItems.length === 0) detectedItems.push("služby FESTIVO.SK pre samosprávy");
@@ -396,7 +396,7 @@ function classifyWithSlovakMunicipalNlp(params: {
   const faqParts: string[] = [];
   if (mentionsDiag || mentionsPrice) {
     faqParts.push(
-      "• Orientačný cenník FESTIVO.SK (ceny sú konečné, nie sme platcom DPH):\n  – GDPR AI Diagnostika webu a zverejnených dokumentov: 30 € (0 €, ak sa nenájde incident)\n  – AI Diagnostika webu, zverejnených povinných dokumentov: 50 €\n  – VZN, smernice a poriadky na mieru podľa náročnosti: 99 € (trhový poriadok, čistota/zeleň, ihrisko), 129 € (dane/KO, odpady, sociálne služby, pohrebisko, ZFK, organizačný/pracovný poriadok, zásady odmeňovania, štatút, rokovací poriadok OZ), 179 € (nájomné byty ŠFRB, účtovníctvo, GDPR smernica, majetok, obeh dokladov, inventarizácia, whistleblowing) alebo 249 € (registratúra, smernica o VO do 50 000 €)\n  – Povodňový plán záchranných prác obce: 399 €\n  – Komunitný plán sociálnych služieb obce: 499 €\n  – Program hospodárskeho rozvoja a sociálneho rozvoja obce (PHSR / PRO): 799 €\n  – Plán povinných revízií a kontrol majetku: na mieru • Strážca termínov podľa plánu: 50 € / mes.\n  – Zefektívnenie procesov & Nasadenie AI automatizácií: na mieru"
+      "• Orientačný cenník FESTIVO.SK (ceny sú konečné, nie sme platcom DPH):\n  – GDPR AI Diagnostika webu a zverejnených dokumentov: 50 € (0 €, ak sa nenájde incident)\n  – AI Diagnostika webu, zverejnených povinných dokumentov: 50 €\n  – VZN, smernice a poriadky na mieru podľa náročnosti: 99 € (trhový poriadok, čistota/zeleň, ihrisko), 129 € (dane/KO, odpady, sociálne služby, pohrebisko, ZFK, organizačný/pracovný poriadok, zásady odmeňovania, štatút, rokovací poriadok OZ), 179 € (nájomné byty ŠFRB, účtovníctvo, GDPR smernica, majetok, obeh dokladov, inventarizácia, whistleblowing) alebo 249 € (registratúra, smernica o VO do 50 000 €)\n  – Povodňový plán záchranných prác obce: 399 €\n  – Komunitný plán sociálnych služieb obce: 499 €\n  – Program hospodárskeho rozvoja a sociálneho rozvoja obce (PHSR / PRO): 799 €\n  – Plán povinných revízií a kontrol majetku: na mieru • Strážca termínov podľa plánu: 50 € / mes.\n  – Zefektívnenie procesov & Nasadenie AI automatizácií: na mieru"
     );
   }
   if (mentionsVat) {
@@ -416,7 +416,7 @@ function classifyWithSlovakMunicipalNlp(params: {
   }
   if (mentionsGdpr && !mentionsPrice) {
     faqParts.push(
-      "• GDPR diagnostika obecného webu (30 €): Automatizovane aj odborne preveríme zverejnené zmluvy, faktúry, uznesenia a PDF dokumenty od účinnosti GDPR (25. 5. 2018) na výskyt neanonymizovaných rodných čísel, čísel OP, podpisov alebo osobných IBAN-ov. Ak sa na webe nenájde žiadny incident, služba je pre obec bezplatná (0 €)."
+      "• GDPR diagnostika obecného webu (50 €): Automatizovane aj odborne preveríme zverejnené zmluvy, faktúry, uznesenia a PDF dokumenty od účinnosti GDPR (25. 5. 2018) na výskyt neanonymizovaných rodných čísel, čísel OP, podpisov alebo osobných IBAN-ov. Ak sa na webe nenájde žiadny incident, služba je pre obec bezplatná (0 €)."
     );
   }
   if (mentionsPhsr && !mentionsPrice) {
@@ -442,7 +442,7 @@ function classifyWithSlovakMunicipalNlp(params: {
     confidence: 65,
     summary: `Správa od ${params.matchedMunicipalityName || params.senderEmail} vyžaduje krátku kontrolu pred odoslaním odpovede.`,
     draftSubject: replySubj,
-    draftBody: `${greeting}\n\nďakujeme za Vašu správu pre FESTIVO.SK.\n\nPozrieme sa na Vašu požiadavku pre ${obecLabel} a čoskoro sa Vám ozveme s konkrétnymi detailmi.\n\nAktuálnu ponuku služieb (GDPR diagnostika 30 €, AI Diagnostika 50 €, VZN a smernice od 99 € do 249 €, Povodňový plán 399 €, KPSS 499 €, PHSR 799 €, Strážca revízií 50 €/mes. – nie sme platcom DPH) nájdete aj na https://festivo.sk.`,
+    draftBody: `${greeting}\n\nďakujeme za Vašu správu pre FESTIVO.SK.\n\nPozrieme sa na Vašu požiadavku pre ${obecLabel} a čoskoro sa Vám ozveme s konkrétnymi detailmi.\n\nAktuálnu ponuku služieb (GDPR diagnostika 50 €, AI Diagnostika 50 €, VZN a smernice od 99 € do 249 €, Povodňový plán 399 €, KPSS 499 €, PHSR 799 €, Strážca revízií 50 €/mes. – nie sme platcom DPH) nájdete aj na https://festivo.sk.`,
   };
 }
 

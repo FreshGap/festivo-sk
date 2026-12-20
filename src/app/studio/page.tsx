@@ -854,7 +854,7 @@ export default function FestivoStudioPage() {
                 : "bg-slate-800/80 text-slate-300 hover:bg-slate-800"
             }`}
           >
-            🛡️ 2. GDPR AI Automat &amp; PDF Report (30 €)
+            🛡️ 2. GDPR AI Automat &amp; PDF Report (50 €)
           </button>
           <button
             type="button"
@@ -1347,7 +1347,7 @@ export default function FestivoStudioPage() {
           </div>
         )}
 
-        {/* TAB 2: GDPR AI AUTOMAT & PDF REPORT (30 €) */}
+        {/* TAB 2: GDPR AI AUTOMAT & PDF REPORT (50 €) */}
         {activeTab === "gdpr" && (
           <div className="grid lg:grid-cols-12 gap-8">
             {/* Left Controls */}
@@ -1355,7 +1355,7 @@ export default function FestivoStudioPage() {
               <div className="bg-slate-900 border border-rose-500/30 rounded-3xl p-6 space-y-4">
                 <div>
                   <span className="text-xs font-mono uppercase text-rose-400">
-                    GDPR AI Automat • 30 € (0 € ak bez nálezu)
+                    GDPR AI Automat • 50 € (0 € ak bez nálezu)
                   </span>
                   <h1 className="text-xl font-extrabold text-white mt-1">
                     Hĺbková kontrola úniku osobných údajov na webe a v PDF
