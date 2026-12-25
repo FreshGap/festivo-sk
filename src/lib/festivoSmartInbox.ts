@@ -3,6 +3,7 @@ import { loadFestivoJsonObject, saveFestivoJsonObject } from "./festivoStorage";
 import {
   findMunicipalityContactByEmail,
   getDecryptedMailboxCredentials,
+  markMunicipalityBouncedByEmail,
   sendOutboundFestivoEmail,
   unsubscribeMunicipalityByEmail,
 } from "./festivoOutreach";
@@ -51,6 +52,8 @@ export interface FestivoInboxMessage {
   aiReplySent: string | null;
   status: FestivoInboxStatus;
   escalatedToFounder: boolean;
+  isBounce?: boolean;
+  bouncedRecipients?: string[];
   receivedAt: string;
   createdAt: string;
   resolvedAt: string | null;
@@ -71,6 +74,7 @@ export interface FestivoInboxSettings {
   lastImapSyncAt: string | null;
   lastImapSyncError: string | null;
   lastSeenUidByMailbox: Record<string, number>;
+  inboxDeliverabilityMigrationVersion?: number;
 }
 
 export interface FestivoInboxState {
@@ -112,6 +116,7 @@ const DEFAULT_INBOX_SETTINGS: FestivoInboxSettings = {
   lastImapSyncAt: null,
   lastImapSyncError: null,
   lastSeenUidByMailbox: {},
+  inboxDeliverabilityMigrationVersion: 0,
 };
 
 const FESTIVO_KNOWLEDGE_BASE = `
@@ -151,19 +156,149 @@ function buildDefaultInboxState(): FestivoInboxState {
   };
 }
 
+export function detectBounceAndExtractFailedRecipients(params: {
+  senderEmail: string;
+  subject: string;
+  bodyText: string;
+  ownMailboxEmail: string;
+}): { isBounce: boolean; failedEmails: string[]; diagnosticSummary: string } {
+  const sender = String(params.senderEmail || "").toLowerCase().trim();
+  const subject = String(params.subject || "").trim();
+  const body = String(params.bodyText || "");
+  const own = String(params.ownMailboxEmail || "").toLowerCase().trim();
+  const combined = `${subject}\n${body}`;
+
+  const looksLikeBounceSender =
+    /(^|[._+-])(mailer-daemon|postmaster|mail-daemon)@/i.test(sender) ||
+    /^bounce[s._+-]?.*@/i.test(sender);
+
+  const looksLikeBounceSubject =
+    /^(undelivered mail|email delivery failed|delivery status notification|mail delivery failed|undeliverable:|failure notice|nedoručiteľn[áé]|správa nebola doručená)/i.test(
+      subject
+    );
+
+  const hasFailureSignal =
+    /(delivery failed|undelivered|could not be delivered|permanent error|invalid recipient|user unknown|550\b|554\b|553\b|5\.1\.1|5\.1\.2|5\.4\.1|5\.7\.1|recipient address rejected|mailbox unavailable|quota exceeded|domain not found|no such user)/i.test(
+      combined
+    );
+
+  if ((!looksLikeBounceSender && !looksLikeBounceSubject) || !hasFailureSignal) {
+    return { isBounce: false, failedEmails: [], diagnosticSummary: "" };
+  }
+
+  const rawMatches = combined.match(/[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,10}/g) || [];
+  const seen = new Set<string>();
+  const failedEmails: string[] = [];
+
+  for (const raw of rawMatches) {
+    const em = raw.toLowerCase().replace(/[.,;:!?)'"]+$/g, "").trim();
+    if (!em || seen.has(em)) continue;
+    if (own && em === own) continue;
+    if (em.endsWith("@festivo.sk")) continue;
+    if (/(mailer-daemon|postmaster|no-?reply|donotreply)@/i.test(em)) continue;
+    if (/@(zoho\.eu|zoho\.com|zohomail\.eu|zohoaccounts\.eu|zohoaccounts\.com|mail\.zoho\.eu)$/i.test(em)) {
+      continue;
+    }
+    seen.add(em);
+    failedEmails.push(em);
+  }
+
+  const errCodeMatch = body.match(
+    /(ERROR CODE\s*:?\s*5\d\d[^\r\n]{0,140}|5\d\d\s*[-–]?\s*5\.\d\.\d[^\r\n]{0,120}|Invalid recipient email address|Recipient address rejected[^\r\n]{0,100}|User unknown[^\r\n]{0,80}|Mailbox unavailable[^\r\n]{0,80})/i
+  );
+  const diagnosticSummary = (
+    errCodeMatch ? errCodeMatch[1] : subject || "Nedoručiteľná správa (Hard Bounce)"
+  )
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 160);
+
+  return { isBounce: true, failedEmails, diagnosticSummary };
+}
+
 export async function loadInboxState(): Promise<FestivoInboxState> {
   const fallback = buildDefaultInboxState();
   const { data } = await loadFestivoJsonObject<FestivoInboxState>(INBOX_STORAGE_KEY, fallback);
-  return {
+  const state: FestivoInboxState = {
     settings: {
       ...fallback.settings,
       ...(data?.settings || {}),
       lastSeenUidByMailbox: {
         ...(data?.settings?.lastSeenUidByMailbox || {}),
       },
+      inboxDeliverabilityMigrationVersion: Number(
+        data?.settings?.inboxDeliverabilityMigrationVersion || 0
+      ),
     },
     messages: Array.isArray(data?.messages) ? data.messages : [],
   };
+
+  if (
+    (state.settings.inboxDeliverabilityMigrationVersion || 0) < 1 &&
+    state.messages.length > 0
+  ) {
+    let dirty = false;
+    for (const m of state.messages) {
+      const ownEmail = m.recipientEmail || "info@festivo.sk";
+      const bounce = detectBounceAndExtractFailedRecipients({
+        senderEmail: m.senderEmail,
+        subject: m.subject,
+        bodyText: m.bodyText,
+        ownMailboxEmail: ownEmail,
+      });
+
+      if (bounce.isBounce) {
+        m.isBounce = true;
+        m.bouncedRecipients = bounce.failedEmails;
+        m.category = "IGNORE_NOISE";
+        m.status = "UNSUBSCRIBED";
+        m.escalatedToFounder = false;
+        m.aiDraftReply = "";
+        m.confidence = 99;
+        m.aiEngine = "fast-rule";
+        m.aiSummary =
+          bounce.failedEmails.length > 0
+            ? `⚠️ Nedoručiteľný e-mail (Hard Bounce): ${bounce.failedEmails.join(", ")} – adresa bola automaticky vyradená z ďalších kampaní (${bounce.diagnosticSummary}).`
+            : `⚠️ Nedoručiteľná správa (Bounce): ${bounce.diagnosticSummary}`;
+        if (!m.isSimulated) {
+          for (const failedEm of bounce.failedEmails) {
+            const bRes = await markMunicipalityBouncedByEmail(
+              failedEm,
+              bounce.diagnosticSummary
+            ).catch(() => ({ matched: false, municipalityName: undefined }));
+            if (!m.matchedMunicipalityName && bRes.municipalityName) {
+              m.matchedMunicipalityName = bRes.municipalityName;
+            }
+          }
+        }
+        dirty = true;
+      } else {
+        const noise = isNoiseOrAutoResponder({
+          senderEmail: m.senderEmail,
+          ownMailboxEmail: ownEmail,
+          subject: m.subject,
+          bodyText: m.bodyText,
+        });
+        if (noise.isNoise) {
+          m.isBounce = false;
+          m.category = "IGNORE_NOISE";
+          m.status = m.status === "RESOLVED" ? "RESOLVED" : "IGNORED";
+          m.escalatedToFounder = false;
+          m.aiDraftReply = "";
+          m.confidence = 99;
+          m.aiEngine = "fast-rule";
+          m.aiSummary = noise.reason;
+          dirty = true;
+        }
+      }
+    }
+    state.settings.inboxDeliverabilityMigrationVersion = 1;
+    if (dirty || state.messages.length > 0) {
+      await saveInboxState(state).catch(() => {});
+    }
+  }
+
+  return state;
 }
 
 export async function saveInboxState(state: FestivoInboxState): Promise<void> {
@@ -245,15 +380,18 @@ function isNoiseOrAutoResponder(params: {
     return { isNoise: true, reason: "Vlastná odchádzajúca správa / kópia zo schránky." };
   }
   if (
-    /(mailer-daemon|postmaster|no-?reply|donotreply|bounce|notifications?@|automated@|autoreply@)/i.test(
-      em
-    )
+    /(no-?reply|donotreply|notifications?@|automated@|autoreply@)/i.test(em) ||
+    /@(zoho\.eu|zoho\.com|zohoaccounts\.eu|zohoaccounts\.com|zohomail\.eu)$/i.test(em)
   ) {
-    return { isNoise: true, reason: "Systémová notifikácia / nedoručiteľná správa (bounce)." };
+    return {
+      isNoise: true,
+      reason:
+        "Systémová notifikácia poskytovateľa e-mailu (nie je to odpoveď obce ani nedoručený e-mail).",
+    };
   }
   if (
     params.isAutoReplyHeader ||
-    /^(automatic reply|auto[- ]?reply|out of office|undeliverable|delivery status|automatick[áa] odpove[ďd]|oznámenie o neprítomnosti|mimo kancel[áa]rie)/i.test(
+    /^(automatic reply|auto[- ]?reply|out of office|automatick[áa] odpove[ďd]|oznámenie o neprítomnosti|mimo kancel[áa]rie)/i.test(
       subj
     )
   ) {
@@ -680,6 +818,72 @@ async function processInboundEmailRecord(
           m.mailboxKey === input.mailboxKey)
     );
     if (exists) return { added: false };
+  }
+
+  // 0. Prioritná detekcia skutočných nedoručiteľných správ (Hard Bounce) a automatické vyradenie adresy
+  const bounce = detectBounceAndExtractFailedRecipients({
+    senderEmail: input.senderEmail,
+    subject: input.subject,
+    bodyText: input.bodyText,
+    ownMailboxEmail: input.ownMailboxEmail,
+  });
+
+  if (bounce.isBounce) {
+    let bounceMunicipalityName: string | null = null;
+    for (const failedEm of bounce.failedEmails) {
+      if (!input.isSimulated) {
+        const bRes = await markMunicipalityBouncedByEmail(
+          failedEm,
+          bounce.diagnosticSummary
+        ).catch(() => ({ matched: false, municipalityName: undefined }));
+        if (!bounceMunicipalityName && bRes.municipalityName) {
+          bounceMunicipalityName = bRes.municipalityName;
+        }
+      }
+      if (!bounceMunicipalityName) {
+        const matchedFailed = await findMunicipalityContactByEmail(failedEm).catch(() => null);
+        if (matchedFailed?.municipalityName) {
+          bounceMunicipalityName = matchedFailed.municipalityName;
+        }
+      }
+    }
+
+    const bounceRecord: FestivoInboxMessage = {
+      id: crypto.randomUUID(),
+      imapUid: input.imapUid,
+      mailboxKey: input.mailboxKey,
+      messageId: input.messageId,
+      inReplyTo: input.inReplyTo,
+      references: input.references,
+      senderEmail: input.senderEmail,
+      senderName: input.senderName,
+      recipientEmail: input.recipientEmail,
+      matchedMunicipalityName: bounceMunicipalityName,
+      subject: input.subject,
+      bodyText: input.bodyText,
+      attachments: input.attachments,
+      category: "IGNORE_NOISE",
+      confidence: 99,
+      aiEngine: "fast-rule",
+      aiSummary:
+        bounce.failedEmails.length > 0
+          ? `⚠️ Nedoručiteľný e-mail (Hard Bounce): ${bounce.failedEmails.join(", ")} – adresa bola automaticky vyradená z ďalších kampaní (${bounce.diagnosticSummary}).`
+          : `⚠️ Nedoručiteľná správa (Bounce): ${bounce.diagnosticSummary}`,
+      aiDraftSubject: "",
+      aiDraftReply: "",
+      aiReplySent: null,
+      status: "UNSUBSCRIBED",
+      escalatedToFounder: false,
+      isBounce: true,
+      bouncedRecipients: bounce.failedEmails,
+      receivedAt: input.receivedAt,
+      createdAt: new Date().toISOString(),
+      resolvedAt: null,
+      isSimulated: Boolean(input.isSimulated),
+    };
+
+    state.messages.unshift(bounceRecord);
+    return { added: true, message: bounceRecord };
   }
 
   const matchedContact = await findMunicipalityContactByEmail(input.senderEmail);

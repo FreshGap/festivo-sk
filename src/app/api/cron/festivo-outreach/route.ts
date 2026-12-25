@@ -74,7 +74,7 @@ async function handleCron(req: NextRequest) {
   }
 
   const sentToday = state.sends.filter(
-    (s) => s.status === "SENT" && s.dateBratislava === clock.dateStr
+    (s) => (s.status === "SENT" || s.status === "BOUNCED") && s.dateBratislava === clock.dateStr
   ).length;
   if (sentToday >= state.settings.dailyLimit) {
     const reason = `Denný limit (${state.settings.dailyLimit}) je dnes už splnený.`;

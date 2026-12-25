@@ -11,6 +11,8 @@ import {
   importRowsIntoState,
   harvestMunicipalContactsFromUrls,
   runCampaignSendBatch,
+  runFullDeliverabilityAudit,
+  sanitizeSubjectSpintaxAgainstSpam,
   buildDefaultOutreachCampaigns,
   type MunicipalContact,
   type OutreachCampaign,
@@ -50,6 +52,11 @@ export async function POST(req: NextRequest) {
     if (action === "HARVEST_URLS") {
       const res = await harvestMunicipalContactsFromUrls(String(body.urlsText || ""));
       return NextResponse.json({ ok: true, ...res });
+    }
+
+    if (action === "CLEANUP_DELIVERABILITY") {
+      const res = await runFullDeliverabilityAudit();
+      return NextResponse.json(res);
     }
 
     if (action === "SEND_BATCH") {
@@ -160,7 +167,7 @@ export async function POST(req: NextRequest) {
       const c = body.campaign || {};
       const nowIso = new Date().toISOString();
       const name = String(c.name || "Nová kampaň pre obce").trim();
-      const subjectSpintax = String(c.subjectSpintax || "").trim();
+      const subjectSpintax = sanitizeSubjectSpintaxAgainstSpam(String(c.subjectSpintax || "").trim());
       const bodySpintax = String(c.bodySpintax || "").trim();
       const activateNow = action === "SAVE_AND_ACTIVATE_CAMPAIGN" || Boolean(body.activateNow);
 

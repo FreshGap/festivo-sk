@@ -184,7 +184,10 @@ export default function StudioInboxPanel() {
     );
   });
 
-  const badgeStyle = (cat: FestivoInboxCategory, st: FestivoInboxStatus) => {
+  const badgeStyle = (cat: FestivoInboxCategory, st: FestivoInboxStatus, isBounce?: boolean) => {
+    if (isBounce) {
+      return "bg-rose-500/20 text-rose-200 border-rose-500/40";
+    }
     if (cat === "HOT_MUNICIPAL_LEAD") {
       return "bg-emerald-500/20 text-emerald-300 border-emerald-500/40";
     }
@@ -195,7 +198,8 @@ export default function StudioInboxPanel() {
     return "bg-slate-800 text-slate-400 border-slate-700";
   };
 
-  const categoryLabel = (cat: FestivoInboxCategory) => {
+  const categoryLabel = (cat: FestivoInboxCategory, isBounce?: boolean) => {
+    if (isBounce) return "⚠️ Nedoručený e-mail (Bounce)";
     switch (cat) {
       case "HOT_MUNICIPAL_LEAD":
         return "🔥 Záujem obce";
@@ -204,13 +208,14 @@ export default function StudioInboxPanel() {
       case "UNSUBSCRIBE_STOP":
         return "🛑 STOP / Odhlásenie";
       case "IGNORE_NOISE":
-        return "🔇 Šum / OOO";
+        return "🔇 Systémová správa / OOO";
       default:
         return "🚨 Na vybavenie";
     }
   };
 
-  const statusLabel = (st: FestivoInboxStatus) => {
+  const statusLabel = (st: FestivoInboxStatus, isBounce?: boolean) => {
+    if (isBounce) return "Adresa vyradená";
     switch (st) {
       case "ESCALATED":
         return "Čaká na kontrolu";
@@ -689,11 +694,20 @@ export default function StudioInboxPanel() {
                     <span
                       className={`px-2.5 py-0.5 rounded-full text-[11px] font-extrabold border ${badgeStyle(
                         msg.category,
-                        msg.status
+                        msg.status,
+                        msg.isBounce
                       )}`}
                     >
-                      {categoryLabel(msg.category)} • {statusLabel(msg.status)}
+                      {categoryLabel(msg.category, msg.isBounce)} •{" "}
+                      {statusLabel(msg.status, msg.isBounce)}
                     </span>
+                    {msg.isBounce &&
+                      msg.bouncedRecipients &&
+                      msg.bouncedRecipients.length > 0 && (
+                        <span className="px-2 py-0.5 rounded-full bg-amber-500/20 border border-amber-400/40 text-amber-200 text-[10px] font-mono font-bold">
+                          {msg.bouncedRecipients.join(", ")}
+                        </span>
+                      )}
                     <span className="text-[11px] font-bold text-slate-400">
                       Istota AI: {msg.confidence}%
                     </span>

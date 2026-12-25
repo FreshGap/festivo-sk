@@ -1,4 +1,5 @@
 import crypto from "crypto";
+import dns from "dns";
 import nodemailer, { type Transporter } from "nodemailer";
 import { Resend } from "resend";
 import { loadFestivoJsonObject, saveFestivoJsonObject } from "./festivoStorage";
@@ -18,6 +19,9 @@ export interface MunicipalContact {
   phone: string;
   notes: string;
   unsubscribed: boolean;
+  bounced?: boolean;
+  bouncedAt?: string | null;
+  bounceReason?: string;
   createdAt: string;
 }
 
@@ -38,7 +42,7 @@ export interface CampaignSendRecord {
   municipalityName: string;
   email: string;
   subject: string;
-  status: "SENT" | "FAILED";
+  status: "SENT" | "BOUNCED" | "FAILED";
   errorMessage?: string;
   sentAt: string;
   dateBratislava: string; // YYYY-MM-DD v Europe/Bratislava
@@ -75,6 +79,7 @@ export interface OutreachGlobalSettings {
   lastImapCronSyncAt: string | null;
   blockPartnerTrstin: boolean;
   blockPartnerSmolenice: boolean;
+  deliverabilityMigrationVersion?: number;
 }
 
 export interface FestivoOutreachState {
@@ -321,6 +326,7 @@ function buildDefaultState(): FestivoOutreachState {
       lastImapCronSyncAt: null,
       blockPartnerTrstin: true,
       blockPartnerSmolenice: true,
+      deliverabilityMigrationVersion: 0,
     },
     mailbox: {
       provider: "smtp",
@@ -341,13 +347,320 @@ function buildDefaultState(): FestivoOutreachState {
   };
 }
 
+export const EXACT_MUNICIPAL_EMAIL_FIXES: Record<
+  string,
+  { email: string; websiteUrl?: string; note: string }
+> = {
+  "odatelna@velkyfolkmar.sk": {
+    email: "podatelna@velkyfolkmar.sk",
+    note: "Opravený preklep z webu (odatelna -> podatelna)",
+  },
+  "bec@rimavskezaluzany.eu": {
+    email: "obec@rimavskezaluzany.eu",
+    note: "Opravený preklep z webu (bec -> obec)",
+  },
+  "tarosta@nimnica.eu": {
+    email: "starosta@nimnica.eu",
+    note: "Opravený preklep z webu (tarosta -> starosta)",
+  },
+  "nfo@obectelgart.sk": {
+    email: "info@obectelgart.sk",
+    note: "Opravený preklep z webu (nfo -> info)",
+  },
+  "nfo@biskupova.sk": {
+    email: "info@biskupova.sk",
+    note: "Opravený preklep z webu (nfo -> info)",
+  },
+  "podnetyzamestnancov@zemplinskybranc.sk": {
+    email: "obec@zemplinskybranc.sk",
+    note: "Nahradená neexistujúca whistleblowing adresa oficiálnym e-mailom úradu",
+  },
+  "podnety@spisskabela.sk": {
+    email: "primator@spisskabela.sk",
+    note: "Nahradená schránka na podnety priamym e-mailom primátora",
+  },
+  "starosta@hidrusa-hamre.sk": {
+    email: "starosta@hodrusa-hamre.sk",
+    websiteUrl: "https://www.hodrusa-hamre.sk",
+    note: "Opravený preklep v doméne (hidrusa -> hodrusa)",
+  },
+  "starosta@lovce.sk": {
+    email: "starosta@obeclovce.sk",
+    websiteUrl: "https://www.obeclovce.sk",
+    note: "Aktualizovaná doména obce (lovce.sk -> obeclovce.sk)",
+  },
+  "starosta@obecoravka.sk": {
+    email: "starosta@oravka.sk",
+    websiteUrl: "https://www.oravka.sk",
+    note: "Aktualizovaná doména obce (obecoravka.sk -> oravka.sk)",
+  },
+  "starostka@bajka.sk": {
+    email: "obecbajka@gmail.com",
+    websiteUrl: "https://www.bajka.dcom.sk",
+    note: "Doména bajka.sk nemá MX mailserver – nahradené oficiálnym e-mailom obecbajka@gmail.com",
+  },
+};
+
+export const KNOWN_DEAD_BOUNCED_EMAILS: Record<string, string> = {
+  "obec.zacharovce@jpnet.sk":
+    "Hard Bounce (23. 12. 2026): Invalid recipient email address – zrušená historická schránka jpnet.sk",
+};
+
+const TRUNCATED_LOCAL_PREFIXES: Array<[RegExp, string]> = [
+  [/^odatelna@/, "podatelna@"],
+  [/^bec@/, "obec@"],
+  [/^tarosta@/, "starosta@"],
+  [/^tarostka@/, "starostka@"],
+  [/^rimator@/, "primator@"],
+  [/^rimatorka@/, "primatorka@"],
+  [/^nfo@/, "info@"],
+  [/^ontakt@/, "kontakt@"],
+  [/^ekretariat@/, "sekretariat@"],
+];
+
+export function repairTruncatedMunicipalEmail(rawEmail: string): string {
+  const clean = String(rawEmail || "").trim().toLowerCase();
+  if (!clean) return clean;
+  const exact = EXACT_MUNICIPAL_EMAIL_FIXES[clean];
+  if (exact) return exact.email;
+  for (const [pattern, replacement] of TRUNCATED_LOCAL_PREFIXES) {
+    if (pattern.test(clean)) {
+      return clean.replace(pattern, replacement);
+    }
+  }
+  return clean;
+}
+
+export function isBlockedFunctionalRecipient(email: string): {
+  blocked: boolean;
+  reason?: string;
+} {
+  const clean = String(email || "").trim().toLowerCase();
+  if (
+    /^(podnety|podnetyzamestnancov|whistleblowing|protispolocenska|oznamenia|korupcia|noreply|no-reply|donotreply|mailer-daemon|postmaster)@/i.test(
+      clean
+    )
+  ) {
+    return {
+      blocked: true,
+      reason:
+        "Účelová whistleblowing / systémová schránka – nevhodná pre oslovenie samosprávy",
+    };
+  }
+  return { blocked: false };
+}
+
+export function sanitizeSubjectSpintaxAgainstSpam(subjectTemplate: string): string {
+  return String(subjectTemplate || "")
+    .replace(
+      /prevencia\s+pok[úu]t\s+(?:na\s+webe|k\s+webu)?\s*\{\{\s*web\s*\}\}/gi,
+      "Kontrola povinných dokumentov a GDPR – {{obec}}"
+    )
+    .replace(/prevencia\s+pok[úu]t/gi, "Kontrola povinných zverejnení a GDPR")
+    .replace(/(?:na\s+webe|k\s+webu|pre\s+web)\s*\{\{\s*web\s*\}\}/gi, "k webu – {{obec}}")
+    .replace(/\{\{\s*web\s*\}\}/gi, "{{obec}}")
+    .replace(/https?:\/\/(?:www\.)?([^\s|},]+)/gi, "$1")
+    .trim();
+}
+
+const MX_CACHE_TTL_MS = 30 * 60 * 1000;
+const mxValidationCache = new Map<
+  string,
+  { ok: boolean; permanentFailure: boolean; reason?: string; checkedAt: number }
+>();
+
+export async function verifyRecipientDomainMx(email: string): Promise<{
+  ok: boolean;
+  permanentFailure: boolean;
+  reason?: string;
+}> {
+  const clean = String(email || "").trim().toLowerCase();
+  const atIdx = clean.lastIndexOf("@");
+  if (atIdx < 1) {
+    return {
+      ok: false,
+      permanentFailure: true,
+      reason: "Neplatný formát e-mailovej adresy.",
+    };
+  }
+  const domain = clean.slice(atIdx + 1).replace(/\.+$/, "");
+  if (!domain || !domain.includes(".")) {
+    return {
+      ok: false,
+      permanentFailure: true,
+      reason: "Neplatná doména príjemcu.",
+    };
+  }
+
+  const cached = mxValidationCache.get(domain);
+  if (cached && Date.now() - cached.checkedAt < MX_CACHE_TTL_MS) {
+    return {
+      ok: cached.ok,
+      permanentFailure: cached.permanentFailure,
+      reason: cached.reason,
+    };
+  }
+
+  try {
+    const records = await Promise.race([
+      dns.promises.resolveMx(domain),
+      new Promise<never>((_, reject) =>
+        setTimeout(() => reject(Object.assign(new Error("MX timeout"), { code: "ETIMEOUT" })), 4000)
+      ),
+    ]);
+
+    const hasValidMx =
+      Array.isArray(records) &&
+      records.some((r) => typeof r?.exchange === "string" && r.exchange.trim() !== "" && r.exchange.trim() !== ".");
+
+    if (!hasValidMx) {
+      const result = {
+        ok: false,
+        permanentFailure: true,
+        reason: "Doména príjemcu nemá nastavený platný MX mailserver (Null MX).",
+        checkedAt: Date.now(),
+      };
+      mxValidationCache.set(domain, result);
+      return result;
+    }
+
+    const result = { ok: true, permanentFailure: false, checkedAt: Date.now() };
+    mxValidationCache.set(domain, result);
+    return result;
+  } catch (err: unknown) {
+    const code = String((err as NodeJS.ErrnoException)?.code || "");
+    if (code === "ENOTFOUND" || code === "ENODATA") {
+      const result = {
+        ok: false,
+        permanentFailure: true,
+        reason: `Doména ${domain} nemá funkčný e-mailový MX záznam (${code}).`,
+        checkedAt: Date.now(),
+      };
+      mxValidationCache.set(domain, result);
+      return result;
+    }
+    // Fail-open pri dočasnej DNS chybe / timeout-e, aby sme nezablokovali platnú obec
+    return { ok: true, permanentFailure: false };
+  }
+}
+
+export function applyDeliverabilityCleanupToState(state: FestivoOutreachState): {
+  repairedContacts: number;
+  deactivatedBounces: number;
+  sanitizedCampaigns: number;
+} {
+  let repairedContacts = 0;
+  let deactivatedBounces = 0;
+  let sanitizedCampaigns = 0;
+
+  // 1. Oprava kontaktov podľa presnej tabuľky a prefix pravidiel (s deduplikáciou)
+  const existingByEmail = new Map<string, MunicipalContact>();
+  for (const c of state.contacts) {
+    existingByEmail.set(c.email.toLowerCase(), c);
+  }
+
+  const idsToRemove = new Set<string>();
+  for (const c of state.contacts) {
+    const oldEmail = c.email.toLowerCase().trim();
+    const exactFix = EXACT_MUNICIPAL_EMAIL_FIXES[oldEmail];
+    const targetEmail = repairTruncatedMunicipalEmail(oldEmail);
+
+    if (targetEmail && targetEmail !== oldEmail && isValidEmail(targetEmail)) {
+      const existingTarget = existingByEmail.get(targetEmail);
+      const fixNote =
+        exactFix?.note || `Automatická oprava skráteného prefixu (${oldEmail} -> ${targetEmail})`;
+
+      if (existingTarget && existingTarget.id !== c.id) {
+        if (exactFix?.websiteUrl && !existingTarget.websiteUrl) {
+          existingTarget.websiteUrl = exactFix.websiteUrl;
+        }
+        if (!existingTarget.notes.includes(fixNote)) {
+          existingTarget.notes = existingTarget.notes
+            ? `${existingTarget.notes} | ${fixNote}`
+            : fixNote;
+        }
+        idsToRemove.add(c.id);
+      } else {
+        existingByEmail.delete(oldEmail);
+        c.email = targetEmail;
+        if (exactFix?.websiteUrl) {
+          c.websiteUrl = exactFix.websiteUrl;
+        }
+        // Opravený kontakt na novú funkčnú adresu znovu povolíme
+        c.unsubscribed = false;
+        c.bounced = false;
+        c.bouncedAt = null;
+        c.bounceReason = undefined;
+        if (!c.notes.includes(fixNote)) {
+          c.notes = c.notes ? `${c.notes} | ${fixNote}` : fixNote;
+        }
+        existingByEmail.set(targetEmail, c);
+      }
+      repairedContacts++;
+    }
+  }
+
+  if (idsToRemove.size > 0) {
+    state.contacts = state.contacts.filter((c) => !idsToRemove.has(c.id));
+  }
+
+  // 2. Vyradenie známych mŕtvych bounce adries a blokovaných whistleblowing adries
+  const nowIso = new Date().toISOString();
+  for (const c of state.contacts) {
+    const em = c.email.toLowerCase().trim();
+    const knownReason = KNOWN_DEAD_BOUNCED_EMAILS[em];
+    const functionalBlock = isBlockedFunctionalRecipient(em);
+    const reason = knownReason || (functionalBlock.blocked ? functionalBlock.reason : undefined);
+    if (reason) {
+      if (!c.unsubscribed || !c.bounced || c.bounceReason !== reason) {
+        c.unsubscribed = true;
+        c.bounced = true;
+        c.bouncedAt = c.bouncedAt || nowIso;
+        c.bounceReason = reason;
+        if (!c.notes.includes(reason)) {
+          c.notes = c.notes ? `${c.notes} | ${reason}` : reason;
+        }
+        deactivatedBounces++;
+      }
+    }
+  }
+
+  // 3. Označenie historických bounce záznamov v odoslaných správach (sends)
+  const historicalBounceReasons: Record<string, string> = {
+    ...KNOWN_DEAD_BOUNCED_EMAILS,
+    "podnetyzamestnancov@zemplinskybranc.sk":
+      "Hard Bounce (22. 12. 2026): 550 5.1.1 User unknown – kontakt opravený na obec@zemplinskybranc.sk",
+  };
+  for (const s of state.sends) {
+    const em = s.email.toLowerCase().trim();
+    const bounceMsg = historicalBounceReasons[em];
+    if (bounceMsg && s.status === "SENT") {
+      s.status = "BOUNCED";
+      s.errorMessage = bounceMsg;
+    }
+  }
+
+  // 4. Sanitácia predmetov všetkých kampaní proti spam filtrom (odstránenie URL a "Prevencia pokút")
+  for (const camp of state.campaigns) {
+    const cleaned = sanitizeSubjectSpintaxAgainstSpam(camp.subjectSpintax);
+    if (cleaned !== camp.subjectSpintax) {
+      camp.subjectSpintax = cleaned;
+      camp.updatedAt = nowIso;
+      sanitizedCampaigns++;
+    }
+  }
+
+  state.settings.deliverabilityMigrationVersion = 1;
+  return { repairedContacts, deactivatedBounces, sanitizedCampaigns };
+}
+
 export async function loadOutreachState(): Promise<FestivoOutreachState> {
   const fallback = buildDefaultState();
   const { data } = await loadFestivoJsonObject<FestivoOutreachState>(
     OUTREACH_STORAGE_KEY,
     fallback
   );
-  return {
+  const state: FestivoOutreachState = {
     settings: {
       ...fallback.settings,
       ...(data.settings || {}),
@@ -381,6 +694,7 @@ export async function loadOutreachState(): Promise<FestivoOutreachState> {
         typeof data.settings?.blockPartnerSmolenice === "boolean"
           ? data.settings.blockPartnerSmolenice
           : true,
+      deliverabilityMigrationVersion: Number(data.settings?.deliverabilityMigrationVersion || 0),
     },
     mailbox: { ...fallback.mailbox, ...(data.mailbox || {}) },
     campaigns:
@@ -390,6 +704,16 @@ export async function loadOutreachState(): Promise<FestivoOutreachState> {
     contacts: Array.isArray(data.contacts) ? data.contacts : [],
     sends: Array.isArray(data.sends) ? data.sends : [],
   };
+
+  if (
+    (state.settings.deliverabilityMigrationVersion || 0) < 1 &&
+    (state.contacts.length > 0 || state.campaigns.length > 0)
+  ) {
+    applyDeliverabilityCleanupToState(state);
+    await saveOutreachState(state).catch(() => {});
+  }
+
+  return state;
 }
 
 /**
@@ -463,7 +787,7 @@ export function getEmailCooldownStatus(
   let lastSentAt: string | null = null;
 
   for (const s of state.sends) {
-    if (s.status !== "SENT") continue;
+    if (s.status !== "SENT" && s.status !== "BOUNCED") continue;
     const ms = Date.parse(s.sentAt);
     if (Number.isFinite(ms) && ms > lastSentMs) {
       lastSentMs = ms;
@@ -501,7 +825,7 @@ export function toSafeClientState(state: FestivoOutreachState): SafeOutreachStat
   const cooldown = getEmailCooldownStatus(state);
 
   const sentTodayCount = state.sends.filter(
-    (s) => s.status === "SENT" && s.dateBratislava === clock.dateStr
+    (s) => (s.status === "SENT" || s.status === "BOUNCED") && s.dateBratislava === clock.dateStr
   ).length;
 
   const remainingToday = Math.max(0, state.settings.dailyLimit - sentTodayCount);
@@ -557,14 +881,19 @@ async function dispatchSingleEmail(params: {
     try {
       const resend = new Resend(apiKey);
       const fromAddr = mailbox.fromEmail || "onboarding@resend.dev";
+      const replyAddr = replyToOverride || mailbox.replyTo || fromAddr;
       const customHeaders: Record<string, string> = {};
-      if (inReplyTo) customHeaders["In-Reply-To"] = inReplyTo;
+      if (inReplyTo) {
+        customHeaders["In-Reply-To"] = inReplyTo;
+      } else {
+        customHeaders["List-Unsubscribe"] = `<mailto:${replyAddr}?subject=STOP>`;
+      }
       if (references) customHeaders["References"] = references;
 
       const res = await resend.emails.send({
         from: `${mailbox.displayName || "Festivo.sk"} <${fromAddr}>`,
         to: [to],
-        replyTo: replyToOverride || mailbox.replyTo || fromAddr,
+        replyTo: replyAddr,
         subject,
         text,
         ...(html ? { html } : {}),
@@ -605,15 +934,19 @@ async function dispatchSingleEmail(params: {
         socketTimeout: 15000,
       });
 
+    const replyAddr = replyToOverride || mailbox.replyTo || fromEmail;
     await transporter.sendMail({
       from: `"${(mailbox.displayName || "Festivo.sk").replace(/"/g, "")}" <${fromEmail}>`,
       to,
-      replyTo: replyToOverride || mailbox.replyTo || fromEmail,
+      replyTo: replyAddr,
       subject,
       text,
       ...(html ? { html } : {}),
       ...(inReplyTo ? { inReplyTo } : {}),
       ...(references ? { references } : {}),
+      ...(!inReplyTo
+        ? { headers: { "List-Unsubscribe": `<mailto:${replyAddr}?subject=STOP>` } }
+        : {}),
     });
 
     return { ok: true };
@@ -706,6 +1039,8 @@ function scoreEmailPriority(email: string, contexts: string[] = [], pageHints: s
     score += 60;
   } else if (/^(info|kontakt)@/i.test(lower)) {
     score += 40;
+  } else if (/(podnet|whistle|protispolocensk|oznameni|korupci|noreply|no-reply)/i.test(lower)) {
+    score -= 200;
   } else if (/(dpo|gdpr|kontrolor|skola|ms|kniznica|matrika|stavebny|webmaster|admin|farnost)/i.test(lower)) {
     score -= 60;
   } else {
@@ -795,8 +1130,8 @@ export function importRowsIntoState(
     rawCells.forEach((cell, cIdx) => {
       const found = cell.match(/[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,10}/g) || [];
       for (const f of found) {
-        const em = f.toLowerCase().trim();
-        if (!isValidEmail(em) || seenInRow.has(em)) continue;
+        const em = repairTruncatedMunicipalEmail(f);
+        if (!isValidEmail(em) || isBlockedFunctionalRecipient(em).blocked || seenInRow.has(em)) continue;
         seenInRow.add(em);
         let sc = scoreEmailPriority(em);
         if (cIdx === colMayorEmail) sc += 250;
@@ -974,10 +1309,10 @@ export async function harvestMunicipalContactsFromUrls(
           let m: RegExpExecArray | null;
           emailScanRe.lastIndex = 0;
           while ((m = emailScanRe.exec(src)) !== null) {
-            const mail = m[0].toLowerCase().trim();
+            const mail = repairTruncatedMunicipalEmail(m[0]);
             if (/\.(png|jpg|jpeg|gif|svg|webp|css|js|pdf)$/i.test(mail)) continue;
             if (IGNORED_EMAIL_DOMAINS.test(mail)) continue;
-            if (!isValidEmail(mail)) continue;
+            if (!isValidEmail(mail) || isBlockedFunctionalRecipient(mail).blocked) continue;
 
             const ctx = src.slice(Math.max(0, m.index - 180), Math.min(src.length, m.index + 120));
             const entry = emailEvidence.get(mail) || { contexts: [], pageHints: [] };
@@ -1134,7 +1469,7 @@ export async function runCampaignSendBatch(options: {
 
   // Zisti koľko e-mailov už bolo dnes odoslaných (naprieč všetkými kampaňami)
   const sentToday = state.sends.filter(
-    (s) => s.status === "SENT" && s.dateBratislava === clock.dateStr
+    (s) => (s.status === "SENT" || s.status === "BOUNCED") && s.dateBratislava === clock.dateStr
   ).length;
   const availableQuotaToday = Math.max(0, state.settings.dailyLimit - sentToday);
 
@@ -1150,11 +1485,11 @@ export async function runCampaignSendBatch(options: {
   }
 
   // OCHRANA PROTI DUPLICITE V RÁMCI TEJ ISTEJ KAMPANE:
-  // Každý e-mail, ktorému už bol v TEJTO kampani úspešne odoslaný e-mail, sa preskočí!
+  // Každý e-mail, ktorému už bol v TEJTO kampani úspešne odoslaný e-mail (alebo skončil bounce), sa preskočí!
   // Pri NOVEJ kampani (s iným campaign.id) sú všetky neodhlásené kontakty opäť k dispozícii.
   const alreadySentInThisCampaign = new Set(
     state.sends
-      .filter((s) => s.campaignId === campaign.id && s.status === "SENT")
+      .filter((s) => s.campaignId === campaign.id && (s.status === "SENT" || s.status === "BOUNCED"))
       .map((s) => s.email.toLowerCase())
   );
 
@@ -1209,9 +1544,9 @@ export async function runCampaignSendBatch(options: {
     eligibleContacts.length
   );
 
-  const toProcess = eligibleContacts.slice(0, batchLimit);
   let sentCount = 0;
   let failedCount = 0;
+  let preSendSkipped = 0;
 
   // Pri SMTP dávke použijeme jedno zdieľané spojenie (pool), aby 20 e-mailov prebehlo výrazne pod 60s limit
   let sharedTransporter: Transporter | undefined;
@@ -1243,13 +1578,61 @@ export async function runCampaignSendBatch(options: {
   }
 
   try {
-    for (let i = 0; i < toProcess.length; i++) {
-      const contact = toProcess[i];
-      const resolvedSubject = resolveMunicipalSpintax(campaign.subjectSpintax, {
+    for (let i = 0; i < eligibleContacts.length; i++) {
+      if (sentCount + failedCount >= batchLimit || preSendSkipped >= 15) break;
+
+      const contact = eligibleContacts[i];
+
+      // 1. Pre-send oprava skráteného prefixu alebo preklepu
+      const repairedEmail = repairTruncatedMunicipalEmail(contact.email);
+      if (repairedEmail && repairedEmail !== contact.email.toLowerCase() && isValidEmail(repairedEmail)) {
+        const duplicate = state.contacts.some(
+          (other) => other.id !== contact.id && other.email.toLowerCase() === repairedEmail
+        );
+        if (duplicate || alreadySentInThisCampaign.has(repairedEmail)) {
+          preSendSkipped++;
+          continue;
+        }
+        contact.email = repairedEmail;
+      }
+
+      // 2. Pre-send kontrola účelovej whistleblowing / systémovej adresy
+      const functionalCheck = isBlockedFunctionalRecipient(contact.email);
+      if (functionalCheck.blocked) {
+        const reason = functionalCheck.reason || "Blokovaná účelová adresa";
+        contact.unsubscribed = true;
+        contact.bounced = true;
+        contact.bouncedAt = new Date().toISOString();
+        contact.bounceReason = reason;
+        if (!contact.notes.includes(reason)) {
+          contact.notes = contact.notes ? `${contact.notes} | ${reason}` : reason;
+        }
+        preSendSkipped++;
+        continue;
+      }
+
+      // 3. Pre-send DNS MX kontrola domény príjemcu
+      const mxCheck = await verifyRecipientDomainMx(contact.email);
+      if (!mxCheck.ok && mxCheck.permanentFailure) {
+        const reason = mxCheck.reason || "Doména nemá funkčný MX záznam";
+        contact.unsubscribed = true;
+        contact.bounced = true;
+        contact.bouncedAt = new Date().toISOString();
+        contact.bounceReason = reason;
+        if (!contact.notes.includes(reason)) {
+          contact.notes = contact.notes ? `${contact.notes} | ${reason}` : reason;
+        }
+        preSendSkipped++;
+        continue;
+      }
+
+      const rawResolvedSubject = resolveMunicipalSpintax(campaign.subjectSpintax, {
         obec: contact.municipalityName,
         oslovenie: contact.salutation,
         web: contact.websiteUrl || "Vášho obecného webu",
       });
+      const resolvedSubject = rawResolvedSubject.replace(/https?:\/\/(?:www\.)?/gi, "").trim();
+
       const resolvedBody = resolveMunicipalSpintax(campaign.bodySpintax, {
         obec: contact.municipalityName,
         oslovenie: contact.salutation,
@@ -1264,6 +1647,12 @@ export async function runCampaignSendBatch(options: {
         sharedTransporter,
       });
 
+      const isPermanentSmtpBounce =
+        !res.ok &&
+        /\b(550|551|552|553|554|5\.1\.1|5\.1\.2|invalid recipient|user unknown|does not exist|no such user|mailbox unavailable)\b/i.test(
+          res.error || ""
+        );
+
       const record: CampaignSendRecord = {
         id: crypto.randomUUID(),
         campaignId: campaign.id,
@@ -1272,7 +1661,7 @@ export async function runCampaignSendBatch(options: {
         municipalityName: contact.municipalityName,
         email: contact.email.toLowerCase(),
         subject: resolvedSubject,
-        status: res.ok ? "SENT" : "FAILED",
+        status: res.ok ? "SENT" : isPermanentSmtpBounce ? "BOUNCED" : "FAILED",
         errorMessage: res.error,
         sentAt: new Date().toISOString(),
         dateBratislava: clock.dateStr,
@@ -1284,9 +1673,20 @@ export async function runCampaignSendBatch(options: {
         sentCount++;
         alreadySentInThisCampaign.add(contact.email.toLowerCase());
         // Prirodzený rozostup medzi e-mailmi v dávke (0,75 s) pri zdieľanom spojení
-        if (i < toProcess.length - 1) {
+        if (sentCount + failedCount < batchLimit) {
           await new Promise((r) => setTimeout(r, 750));
         }
+      } else if (isPermanentSmtpBounce) {
+        failedCount++;
+        const bounceReason = `SMTP odmietnutie: ${res.error}`;
+        contact.unsubscribed = true;
+        contact.bounced = true;
+        contact.bouncedAt = new Date().toISOString();
+        contact.bounceReason = bounceReason;
+        if (!contact.notes.includes(bounceReason)) {
+          contact.notes = contact.notes ? `${contact.notes} | ${bounceReason}` : bounceReason;
+        }
+        alreadySentInThisCampaign.add(contact.email.toLowerCase());
       } else {
         failedCount++;
         state.mailbox.lastError = res.error || "Chyba pri odosielaní";
@@ -1376,6 +1776,133 @@ export async function getDecryptedMailboxCredentials(): Promise<{
     smtpHost: (mb.smtpHost || process.env.SMTP_HOST || "smtp.zoho.eu").trim(),
     user,
     pass,
+  };
+}
+
+export async function markMunicipalityBouncedByEmail(
+  failedEmail: string,
+  reason?: string
+): Promise<{ matched: boolean; municipalityName?: string }> {
+  const cleanEmail = String(failedEmail || "").trim().toLowerCase();
+  if (!cleanEmail || !cleanEmail.includes("@")) return { matched: false };
+
+  const state = await loadOutreachState();
+  const bounceMsg = String(reason || "Nedoručiteľná správa (Hard Bounce)").trim();
+  const nowIso = new Date().toISOString();
+  let changed = false;
+
+  for (const s of state.sends) {
+    if (s.email.toLowerCase() === cleanEmail && s.status === "SENT") {
+      s.status = "BOUNCED";
+      s.errorMessage = bounceMsg;
+      changed = true;
+    }
+  }
+
+  const exact = state.contacts.find((c) => c.email.toLowerCase() === cleanEmail);
+  if (exact) {
+    if (!exact.unsubscribed || !exact.bounced || exact.bounceReason !== bounceMsg) {
+      exact.unsubscribed = true;
+      exact.bounced = true;
+      exact.bouncedAt = exact.bouncedAt || nowIso;
+      exact.bounceReason = bounceMsg;
+      if (!exact.notes.includes(bounceMsg)) {
+        exact.notes = exact.notes ? `${exact.notes} | ${bounceMsg}` : bounceMsg;
+      }
+      changed = true;
+    }
+    if (changed) {
+      await saveOutreachState(state);
+    }
+    return { matched: true, municipalityName: exact.municipalityName };
+  }
+
+  if (changed) {
+    await saveOutreachState(state);
+  }
+
+  // Ak presný e-mail už neexistuje (napr. opravený Zemplínsky Branč), vrátime len názov obce
+  // pre zobrazenie v Inboxe — opravený kontakt NEODHLASUJEME!
+  const domain = cleanEmail.split("@")[1]?.replace(/^www\./, "") || "";
+  if (!domain || FREEMAIL_DOMAINS.has(domain)) {
+    return { matched: false };
+  }
+
+  const byDomain = state.contacts.find((c) => {
+    const cEmailDomain = c.email.toLowerCase().split("@")[1]?.replace(/^www\./, "") || "";
+    const cWebHost = c.websiteUrl
+      .toLowerCase()
+      .replace(/^https?:\/\//, "")
+      .replace(/^www\./, "")
+      .split("/")[0];
+    return cEmailDomain === domain || cWebHost === domain;
+  });
+
+  return { matched: false, municipalityName: byDomain?.municipalityName };
+}
+
+export async function runFullDeliverabilityAudit(): Promise<{
+  ok: boolean;
+  message: string;
+  repairedContacts: number;
+  deactivatedBounces: number;
+  mxBlockedContacts: number;
+  sanitizedCampaigns: number;
+  state: SafeOutreachStateForClient;
+}> {
+  const state = await loadOutreachState();
+  const cleanup = applyDeliverabilityCleanupToState(state);
+
+  // Hromadná DNS MX kontrola všetkých aktívnych domén v databáze (paralelne po 25)
+  const activeContacts = state.contacts.filter((c) => !c.unsubscribed);
+  const uniqueDomains = Array.from(
+    new Set(
+      activeContacts
+        .map((c) => c.email.toLowerCase().split("@")[1]?.replace(/\.+$/, "") || "")
+        .filter(Boolean)
+    )
+  );
+
+  const badDomainReason = new Map<string, string>();
+  let cursor = 0;
+  const worker = async () => {
+    while (cursor < uniqueDomains.length) {
+      const dom = uniqueDomains[cursor++];
+      const res = await verifyRecipientDomainMx(`test@${dom}`);
+      if (!res.ok && res.permanentFailure) {
+        badDomainReason.set(dom, res.reason || `Doména ${dom} nemá funkčný MX záznam.`);
+      }
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(25, uniqueDomains.length) }, () => worker()));
+
+  let mxBlockedContacts = 0;
+  const nowIso = new Date().toISOString();
+  for (const c of activeContacts) {
+    const dom = c.email.toLowerCase().split("@")[1]?.replace(/\.+$/, "") || "";
+    const reason = badDomainReason.get(dom);
+    if (reason) {
+      c.unsubscribed = true;
+      c.bounced = true;
+      c.bouncedAt = c.bouncedAt || nowIso;
+      c.bounceReason = reason;
+      if (!c.notes.includes(reason)) {
+        c.notes = c.notes ? `${c.notes} | ${reason}` : reason;
+      }
+      mxBlockedContacts++;
+    }
+  }
+
+  await saveOutreachState(state);
+
+  return {
+    ok: true,
+    message: `Kontrola doručiteľnosti hotová (overených ${uniqueDomains.length} domén): opravených ${cleanup.repairedContacts} kontaktov, vyradených ${cleanup.deactivatedBounces} bounce/účelových adries, zablokovaných ${mxBlockedContacts} domén bez MX záznamu, upravených ${cleanup.sanitizedCampaigns} predmetov kampaní.`,
+    repairedContacts: cleanup.repairedContacts,
+    deactivatedBounces: cleanup.deactivatedBounces,
+    mxBlockedContacts,
+    sanitizedCampaigns: cleanup.sanitizedCampaigns,
+    state: toSafeClientState(state),
   };
 }
 

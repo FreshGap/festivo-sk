@@ -331,7 +331,8 @@ export default function StudioOutreachPanel() {
 
   // Výpočet štatistík pre aktuálne vybranú kampaň
   const sentRecordsInCampaign = data.sends.filter(
-    (s) => s.campaignId === selectedCampaignId && s.status === "SENT"
+    (s) =>
+      s.campaignId === selectedCampaignId && (s.status === "SENT" || s.status === "BOUNCED")
   );
   const sentEmailsInCampaignSet = new Set(
     sentRecordsInCampaign.map((s) => s.email.toLowerCase())
@@ -909,7 +910,8 @@ export default function StudioOutreachPanel() {
               >
                 {data.campaigns.map((c) => {
                   const sentInC = data.sends.filter(
-                    (s) => s.campaignId === c.id && s.status === "SENT"
+                    (s) =>
+                      s.campaignId === c.id && (s.status === "SENT" || s.status === "BOUNCED")
                   ).length;
                   return (
                     <option key={c.id} value={c.id}>
@@ -1390,13 +1392,29 @@ export default function StudioOutreachPanel() {
               <span className="text-xs font-extrabold uppercase tracking-wider text-amber-400">
                 3. Zoznam obcí podľa vybranej kampane
               </span>
-              <input
-                type="text"
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="Hľadať obec alebo e-mail..."
-                className="px-3 py-1.5 rounded-xl bg-slate-950 border border-slate-700 text-xs text-white w-52"
-              />
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  disabled={busy !== null}
+                  onClick={() =>
+                    postAction("CLEANUP_DELIV", {
+                      action: "CLEANUP_DELIVERABILITY",
+                    })
+                  }
+                  className="px-3 py-1.5 rounded-xl bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-400/40 text-emerald-200 font-bold text-[11px] cursor-pointer disabled:opacity-50"
+                >
+                  {busy === "CLEANUP_DELIV"
+                    ? "⏳ Overujem MX & adresy..."
+                    : "🛡️ Preveriť doručiteľnosť & vyčistiť chybné kontakty"}
+                </button>
+                <input
+                  type="text"
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  placeholder="Hľadať obec alebo e-mail..."
+                  className="px-3 py-1.5 rounded-xl bg-slate-950 border border-slate-700 text-xs text-white w-52"
+                />
+              </div>
             </div>
 
             <div className="grid grid-cols-3 gap-1.5 p-1 rounded-2xl bg-slate-950 border border-slate-800 text-[11px] font-extrabold">
@@ -1521,18 +1539,31 @@ export default function StudioOutreachPanel() {
                     .map((s) => (
                       <div
                         key={s.id}
-                        className="p-3 rounded-xl bg-slate-950 border border-emerald-500/30 space-y-1 text-xs"
+                        className={`p-3 rounded-xl bg-slate-950 border space-y-1 text-xs ${
+                          s.status === "BOUNCED"
+                            ? "border-rose-500/40"
+                            : "border-emerald-500/30"
+                        }`}
                       >
                         <div className="flex items-center justify-between gap-2">
                           <span className="font-extrabold text-white">{s.municipalityName}</span>
-                          <span className="text-[10px] text-emerald-400 font-mono">
-                            ✅ {new Date(s.sentAt).toLocaleString("sk-SK")}
-                          </span>
+                          {s.status === "BOUNCED" ? (
+                            <span className="px-2 py-0.5 rounded-md bg-rose-500/20 border border-rose-500/40 text-[10px] text-rose-300 font-bold">
+                              ⚠️ Nedoručené (Bounce) • {new Date(s.sentAt).toLocaleString("sk-SK")}
+                            </span>
+                          ) : (
+                            <span className="text-[10px] text-emerald-400 font-mono">
+                              ✅ {new Date(s.sentAt).toLocaleString("sk-SK")}
+                            </span>
+                          )}
                         </div>
                         <div className="text-[11px] text-teal-300">{s.email}</div>
                         <div className="text-[11px] text-slate-400 truncate">
                           Predmet: {s.subject}
                         </div>
+                        {s.status === "BOUNCED" && s.errorMessage && (
+                          <div className="text-[10px] text-rose-300">{s.errorMessage}</div>
+                        )}
                       </div>
                     ))
                 ))}
@@ -1574,13 +1605,24 @@ export default function StudioOutreachPanel() {
                                     🤝 Partner – zakázané kontaktovať
                                   </span>
                                 )}
-                                {c.unsubscribed && (
-                                  <span className="px-1.5 py-0.5 rounded bg-rose-500/20 text-rose-300 text-[10px]">
-                                    STOP / Neoslovovať
+                                {c.bounced ? (
+                                  <span className="px-1.5 py-0.5 rounded bg-rose-500/25 border border-rose-500/40 text-rose-200 text-[10px] font-bold">
+                                    ⚠️ Nedoručiteľný (Bounce)
                                   </span>
+                                ) : (
+                                  c.unsubscribed && (
+                                    <span className="px-1.5 py-0.5 rounded bg-rose-500/20 text-rose-300 text-[10px]">
+                                      STOP / Neoslovovať
+                                    </span>
+                                  )
                                 )}
                               </div>
                               <div className="text-teal-300 text-[11px] truncate">{c.email}</div>
+                              {c.bounced && c.bounceReason && (
+                                <div className="text-[10px] text-rose-300 truncate">
+                                  {c.bounceReason}
+                                </div>
+                              )}
                               <div className="text-[10px] text-slate-400">
                                 Oslovené celkovo v {totalCampsSent} kampaniach •{" "}
                                 {inCurrent ? "V tejto kampani: ✅ Áno" : "V tejto kampani: ⏳ Nie"}
