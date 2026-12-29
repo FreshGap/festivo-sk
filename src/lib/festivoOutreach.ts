@@ -780,6 +780,10 @@ export async function loadOutreachState(): Promise<FestivoOutreachState> {
     await saveOutreachState(state).catch(() => {});
   }
 
+  if (state.contacts.length > 0 && healVendorCorruptedContacts(state)) {
+    await saveOutreachState(state).catch(() => {});
+  }
+
   return state;
 }
 
@@ -931,6 +935,14 @@ const GENERIC_CATALOG_DOMAINS = new Set([
   "mag-net.sk",
   "kis.sk",
   "obec.sk",
+  "orava.sk",
+  "slnet.sk",
+  "levonetmail.sk",
+  "gaya.sk",
+  "lekosonline.sk",
+  "mail.t-com.sk",
+  "seznam.cz",
+  "email.cz",
 ]);
 
 function normalizeMunicipalityLookupKey(name: string): string {
@@ -1104,7 +1116,8 @@ function computeCatalogCoverage(state: FestivoOutreachState): {
   for (const c of brokenContacts) {
     const nk = normalizeMunicipalityLookupKey(c.municipalityName) || c.id;
     const repairKey = `repair:${nk}:${c.email.toLowerCase()}`;
-    if (attempted[repairKey]) continue;
+    const muniAttemptKey = `repair_muni:${nk}`;
+    if (attempted[repairKey] || attempted[muniAttemptKey]) continue;
     remainingQueue.push({
       kind: "REPAIR",
       normKey: repairKey,
@@ -1125,7 +1138,8 @@ function computeCatalogCoverage(state: FestivoOutreachState): {
   for (const c of unknownContacts) {
     const nk = normalizeMunicipalityLookupKey(c.municipalityName) || c.id;
     const repairKey = `repair:${nk}:${c.email.toLowerCase()}`;
-    if (attempted[repairKey]) continue;
+    const muniAttemptKey = `repair_muni:${nk}`;
+    if (attempted[repairKey] || attempted[muniAttemptKey]) continue;
     remainingQueue.push({
       kind: "REPAIR",
       normKey: repairKey,
@@ -1138,11 +1152,15 @@ function computeCatalogCoverage(state: FestivoOutreachState): {
     missingItems.filter((item) => Boolean(attempted[item.normKey])).length +
     brokenContacts.filter((c) => {
       const nk = normalizeMunicipalityLookupKey(c.municipalityName) || c.id;
-      return Boolean(attempted[`repair:${nk}:${c.email.toLowerCase()}`]);
+      return Boolean(
+        attempted[`repair:${nk}:${c.email.toLowerCase()}`] || attempted[`repair_muni:${nk}`]
+      );
     }).length +
     unknownContacts.filter((c) => {
       const nk = normalizeMunicipalityLookupKey(c.municipalityName) || c.id;
-      return Boolean(attempted[`repair:${nk}:${c.email.toLowerCase()}`]);
+      return Boolean(
+        attempted[`repair:${nk}:${c.email.toLowerCase()}`] || attempted[`repair_muni:${nk}`]
+      );
     }).length;
 
   return {
@@ -1689,7 +1707,98 @@ export function importContactsIntoState(
 }
 
 const IGNORED_VENDOR_EMAIL_DOMAINS =
-  /(webygroup|webyportal|igalileo|galileo|webex|osobnyudaj|lomtec|corageo|moderneobce|teledom|gemernet|eworks|wixpress|sentry|example\.|w3\.org|schema\.org|zdruzeniedeus|e-obce\.sk|obce\.sk|slovakregion\.sk|wordpress|jquery|bootstrap|cloudflare)/i;
+  /(webygroup|webyportal|igalileo|galileo|webex|osobnyudaj|lomtec|corageo|moderneobce|teledom|gemernet|eworks|wixpress|sentry|example\.|w3\.org|schema\.org|zdruzeniedeus|e-obce\.sk|obce\.sk|slovakregion\.sk|wordpress|jquery|bootstrap|cloudflare|dobraobec|mojeobce|virtualne|imesto|iobec|trioweb|munipolis|mobilnyrozhlas|municak|digitalneobce|spravcawebu|webhouse|websupport|forpsi|active24|wy\.sk|hostcreators)/i;
+
+function healVendorCorruptedContacts(
+  state: FestivoOutreachState,
+  reoonCacheMap?: Record<string, ReoonCachedEntry>
+): boolean {
+  let changed = false;
+  const emailInUse = new Map<string, string>();
+  for (const c of state.contacts) {
+    emailInUse.set(c.email.toLowerCase().trim(), c.id);
+  }
+
+  for (const c of state.contacts) {
+    const rawNotes = String(c.notes || "");
+    if (rawNotes.includes("Opravený kontakt (")) {
+      const parts = rawNotes.split(/\s*\|\s*/);
+      const seen = new Set<string>();
+      const cleaned: string[] = [];
+      let repairNotesSeen = 0;
+      for (const p of parts) {
+        const trimmed = p.trim();
+        if (!trimmed) continue;
+        if (seen.has(trimmed)) continue;
+        if (trimmed.includes("Opravený kontakt (")) {
+          repairNotesSeen++;
+          if (repairNotesSeen > 2) continue;
+        }
+        seen.add(trimmed);
+        cleaned.push(trimmed);
+      }
+      const nextNotes = cleaned.join(" | ");
+      if (nextNotes !== rawNotes) {
+        c.notes = nextNotes;
+        changed = true;
+      }
+    }
+
+    const curEmail = String(c.email || "").trim().toLowerCase();
+    if (!IGNORED_VENDOR_EMAIL_DOMAINS.test(curEmail)) continue;
+
+    // Skúsime obnoviť pôvodný ne-vendor e-mail zo záznamov opráv (napr. starosta@starina.sk)
+    const histMatches = Array.from(
+      rawNotes.matchAll(/Opravený kontakt \(([^)\s]+@[^)\s]+)\s*->/gi)
+    );
+    let restoredEmail = "";
+    for (const m of histMatches) {
+      const candidate = String(m[1] || "").trim().toLowerCase();
+      if (
+        candidate &&
+        isValidEmail(candidate) &&
+        !IGNORED_VENDOR_EMAIL_DOMAINS.test(candidate) &&
+        !isBlockedFunctionalRecipient(candidate).blocked
+      ) {
+        const owner = emailInUse.get(candidate);
+        if (!owner || owner === c.id) {
+          restoredEmail = candidate;
+          break;
+        }
+      }
+    }
+
+    if (restoredEmail) {
+      emailInUse.delete(curEmail);
+      c.email = restoredEmail;
+      emailInUse.set(restoredEmail, c.id);
+      const cached = reoonCacheMap?.[restoredEmail];
+      c.reoonStatus = cached?.status || "pending";
+      c.reoonSafeToSend = cached?.isSafeToSend;
+      c.reoonCheckedAt = cached?.checkedAt || null;
+      c.bounced = false;
+      c.unsubscribed = false;
+      c.bouncedAt = null;
+      c.bounceReason = undefined;
+      const healNote = `🛠️ Obnovený pôvodný kontakt po vyradení vendor adresy (${curEmail} -> ${restoredEmail})`;
+      if (!c.notes.includes(healNote)) {
+        c.notes = c.notes ? `${c.notes} | ${healNote}` : healNote;
+      }
+      changed = true;
+    } else if (!c.bounced || !c.unsubscribed) {
+      c.bounced = true;
+      c.unsubscribed = true;
+      c.bouncedAt = c.bouncedAt || new Date().toISOString();
+      c.bounceReason = "Vyradený e-mail tvorcu webu (vendor)";
+      if (!c.notes.includes(c.bounceReason)) {
+        c.notes = c.notes ? `${c.notes} | ${c.bounceReason}` : c.bounceReason;
+      }
+      changed = true;
+    }
+  }
+
+  return changed;
+}
 
 const NON_LEADERSHIP_LOCAL_RE =
   /^(matrika|skola|skolka|zs|ms|kniznica|dpo|gdpr|zodpovedna|stavebny|kontrolor|hlavnykontrolor|farnost|cintorin|odpad|odpady|uctaren)@/i;
@@ -1731,7 +1840,8 @@ function extractRankedMunicipalEmails(
   pages: Array<{ url: string; title: string; html: string; text: string }>,
   websiteUrl: string,
   excludeEmails: Set<string>,
-  reoonCacheMap: Record<string, ReoonCachedEntry>
+  reoonCacheMap: Record<string, ReoonCachedEntry>,
+  options?: { disallowCachedUnknown?: boolean }
 ): Array<{ email: string; score: number; emailType: "starosta" | "urad" }> {
   const evidence = new Map<string, { contexts: string[]; pageHints: string[] }>();
   const siteBaseDomain = extractSpecificDomainKey(websiteUrl);
@@ -1751,6 +1861,13 @@ function extractRankedMunicipalEmails(
     if (excludeEmails.has(mail)) return;
     const cached = reoonCacheMap[mail];
     if (cached && isReoonHardRejectedStatus(cached.status)) return;
+    if (
+      options?.disallowCachedUnknown &&
+      cached &&
+      String(cached.status || "").toLowerCase() === "unknown"
+    ) {
+      return;
+    }
 
     const entry = evidence.get(mail) || { contexts: [], pageHints: [] };
     entry.contexts.push(ctx);
@@ -1957,7 +2074,8 @@ async function getEObceMasterUrlIndex(): Promise<Map<string, string[]>> {
 async function fetchEObceDirectoryContact(
   municipalityName: string,
   excludeEmails: Set<string>,
-  reoonCacheMap: Record<string, ReoonCachedEntry>
+  reoonCacheMap: Record<string, ReoonCachedEntry>,
+  options?: { disallowCachedUnknown?: boolean }
 ): Promise<{ email: string | null; emailType: "starosta" | "urad"; websiteUrl: string } | null> {
   const districtMatch = municipalityName.match(/\(okres\s+([^)]+)\)/i);
   const districtNorm = districtMatch?.[1]
@@ -2041,7 +2159,8 @@ async function fetchEObceDirectoryContact(
           [{ url, title: municipalityName, html: cellHtml, text: "" }],
           discoveredWeb,
           excludeEmails,
-          reoonCacheMap
+          reoonCacheMap,
+          options
         );
         if (ranked.length > 0) {
           return {
@@ -2097,7 +2216,7 @@ async function guessSlovakMunicipalWebsite(municipalityName: string): Promise<st
           "Accept-Language": "sk-SK,sk;q=0.9",
         },
         redirect: "follow",
-        signal: AbortSignal.timeout(3500),
+        signal: AbortSignal.timeout(2500),
       });
       if (!res.ok) return "";
       const ct = (res.headers.get("content-type") || "").toLowerCase();
@@ -2129,8 +2248,8 @@ async function guessSlovakMunicipalWebsite(municipalityName: string): Promise<st
     }
   };
 
-  for (let i = 0; i < candidates.length; i += 2) {
-    const chunk = candidates.slice(i, i + 2);
+  for (let i = 0; i < candidates.length; i += 3) {
+    const chunk = candidates.slice(i, i + 3);
     const results = await Promise.all(chunk.map((u) => probeCandidate(u)));
     const hit = results.find(Boolean);
     if (hit) return hit;
@@ -2197,7 +2316,8 @@ async function fetchWikipediaMunicipalWebsite(municipalityName: string): Promise
 async function searchMunicipalityViaGoogleGrounding(
   municipalityName: string,
   excludeEmails: Set<string>,
-  reoonCacheMap: Record<string, ReoonCachedEntry>
+  reoonCacheMap: Record<string, ReoonCachedEntry>,
+  options?: { disallowCachedUnknown?: boolean }
 ): Promise<{
   websiteUrl: string;
   email: string | null;
@@ -2234,10 +2354,13 @@ Pravidlá:
               temperature: 0.1,
             },
           }),
-          signal: AbortSignal.timeout(10000),
+          signal: AbortSignal.timeout(8000),
         }
       );
-      if (!res.ok) continue;
+      if (!res.ok) {
+        if (res.status === 400 || res.status === 404) continue;
+        break;
+      }
       const json = (await res.json()) as {
         candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
       };
@@ -2275,6 +2398,10 @@ Pravidlá:
           .trim()
           .toLowerCase();
         const cached = reoonCacheMap[em];
+        const isDisallowedUnknown =
+          Boolean(options?.disallowCachedUnknown) &&
+          Boolean(cached) &&
+          String(cached?.status || "").toLowerCase() === "unknown";
         if (
           em &&
           isValidEmail(em) &&
@@ -2282,7 +2409,8 @@ Pravidlá:
           !NON_LEADERSHIP_LOCAL_RE.test(em) &&
           !isBlockedFunctionalRecipient(em).blocked &&
           !excludeEmails.has(em) &&
-          (!cached || !isReoonHardRejectedStatus(cached.status))
+          (!cached || !isReoonHardRejectedStatus(cached.status)) &&
+          !isDisallowedUnknown
         ) {
           validEmail = em;
         }
@@ -2303,7 +2431,8 @@ Pravidlá:
         phone: String(parsed.phone || "").trim(),
       };
     } catch {
-      // Try next Gemini model
+      // Pri timeout/abort zbytočne nevoláme druhý model (šetrí 60s Vercel limit)
+      break;
     }
   }
   return null;
@@ -2487,6 +2616,8 @@ export async function harvestMissingAndBrokenMunicipalitiesBatch(options?: {
     loadReoonCacheMap(),
   ]);
 
+  const healedCorrupted = healVendorCorruptedContacts(state, reoonCacheMap);
+
   if (options?.resetAttempted) {
     state.harvestAttemptedAt = {};
   } else if (!state.harvestAttemptedAt) {
@@ -2494,11 +2625,11 @@ export async function harvestMissingAndBrokenMunicipalitiesBatch(options?: {
   }
 
   const coverage = computeCatalogCoverage(state);
-  const batchLimit = Math.max(1, Math.min(25, Number(options?.batchSize || 12) || 12));
+  const batchLimit = Math.max(1, Math.min(15, Number(options?.batchSize || 8) || 8));
   const batchItems = coverage.remainingQueue.slice(0, batchLimit);
 
   if (batchItems.length === 0) {
-    if (options?.resetAttempted) {
+    if (options?.resetAttempted || healedCorrupted) {
       await saveOutreachState(state);
     }
     return {
@@ -2526,12 +2657,33 @@ export async function harvestMissingAndBrokenMunicipalitiesBatch(options?: {
     } | null;
   };
 
-  const outcomes: HarvestOutcome[] = new Array(batchItems.length);
+  // Všetky e-maily patriace iným aktívnym kontaktom vylúčime, aby sme nebrali duplicity iných obcí
+  const allActiveEmails = new Map<string, string>();
+  for (const c of state.contacts) {
+    if (!c.bounced && c.email) {
+      allActiveEmails.set(c.email.toLowerCase().trim(), c.id);
+    }
+  }
+
+  const withTimeout = <T,>(promise: Promise<T>, ms: number, fallback: T): Promise<T> =>
+    Promise.race([
+      promise,
+      new Promise<T>((resolve) => {
+        const t = setTimeout(() => resolve(fallback), ms);
+        if (typeof (t as NodeJS.Timeout).unref === "function") {
+          (t as NodeJS.Timeout).unref();
+        }
+      }),
+    ]);
+
+  const outcomes: Array<HarvestOutcome | undefined> = new Array(batchItems.length);
   let cursor = 0;
-  const CONCURRENCY = Math.min(5, batchItems.length);
+  const CONCURRENCY = Math.min(4, batchItems.length);
+  const batchDeadline = Date.now() + 36_000;
 
   const worker = async () => {
     while (true) {
+      if (Date.now() >= batchDeadline) return;
       const idx = cursor++;
       if (idx >= batchItems.length) return;
       const item = batchItems[idx];
@@ -2544,9 +2696,24 @@ export async function harvestMissingAndBrokenMunicipalitiesBatch(options?: {
           : item.catalogItem.websiteUrl || "";
 
       const excludeEmails = new Set<string>();
-      if (item.kind === "REPAIR" && item.contact.email) {
-        excludeEmails.add(item.contact.email.toLowerCase().trim());
+      const ownContactId = item.kind === "REPAIR" ? item.contact.id : "";
+      for (const [em, ownerId] of allActiveEmails.entries()) {
+        if (ownerId !== ownContactId) excludeEmails.add(em);
       }
+      if (item.kind === "REPAIR") {
+        if (item.contact.email) excludeEmails.add(item.contact.email.toLowerCase().trim());
+        const histNote = String(item.contact.notes || "");
+        if (histNote.includes("Opravený kontakt")) {
+          const histMatches = histNote.match(/[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,10}/g) || [];
+          for (const hm of histMatches) excludeEmails.add(hm.toLowerCase().trim());
+        }
+      }
+
+      const disallowCachedUnknown =
+        item.kind === "REPAIR" &&
+        !item.contact.bounced &&
+        String(item.contact.reoonStatus || "").toLowerCase() === "unknown";
+      const filterOpts = { disallowCachedUnknown };
 
       const triedOrigins = new Set<string>();
       const getOriginKey = (u: string): string => {
@@ -2571,11 +2738,11 @@ export async function harvestMissingAndBrokenMunicipalitiesBatch(options?: {
 
         // concurrency: 1 zabraňuje anti-burst blokáciám na Webygroup / Lego2 obecných portáloch
         const crawl = await crawlMunicipalWebsite(check.normalizedUrl, {
-          maxPages: 6,
+          maxPages: 5,
           maxDocs: 0,
           focusMode: "contacts",
           concurrency: 1,
-          timeBudgetMs: 11000,
+          timeBudgetMs: 7000,
         });
         if (!crawl.reachable || crawl.pages.length === 0) return null;
 
@@ -2586,7 +2753,8 @@ export async function harvestMissingAndBrokenMunicipalitiesBatch(options?: {
           crawl.pages,
           effectiveUrl,
           excludeEmails,
-          reoonCacheMap
+          reoonCacheMap,
+          filterOpts
         );
         if (ranked.length > 0) {
           let phone = "";
@@ -2606,7 +2774,7 @@ export async function harvestMissingAndBrokenMunicipalitiesBatch(options?: {
           };
         }
 
-        // Sekvenčné skúšanie najčastejších podstránok (bez paralelného burstu)
+        // Dve malé dávky po 3 podstránkach (max ~5 s namiesto 21 s)
         let origin = "";
         try {
           origin = new URL(effectiveUrl).origin;
@@ -2614,36 +2782,43 @@ export async function harvestMissingAndBrokenMunicipalitiesBatch(options?: {
           origin = "";
         }
         if (origin) {
-          const directPaths = [
-            "/obec/samosprava/",
-            "/starosta",
-            "/kontakt",
-            "/kontakty",
-            "/obecny-urad",
-            "/starosta-obce",
-            "/vedenie-obce",
+          const directChunks = [
+            ["/kontakt", "/kontakty", "/starosta"],
+            ["/obec/samosprava/", "/obecny-urad", "/vedenie-obce"],
           ];
-          for (const p of directPaths) {
-            const subUrl = `${origin}${p}`;
-            try {
-              const r = await fetch(subUrl, {
-                headers: {
-                  "User-Agent":
-                    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
-                  "Accept-Language": "sk-SK,sk;q=0.9",
-                },
-                signal: AbortSignal.timeout(3000),
-              });
-              if (!r.ok) continue;
-              const ct = (r.headers.get("content-type") || "").toLowerCase();
-              if (!ct.includes("html")) continue;
-              const html = await r.text();
-              if (html.length <= 200) continue;
+          for (const chunk of directChunks) {
+            const extraPages: Array<{ url: string; title: string; html: string; text: string }> = [];
+            await Promise.all(
+              chunk.map(async (p) => {
+                const subUrl = `${origin}${p}`;
+                try {
+                  const r = await fetch(subUrl, {
+                    headers: {
+                      "User-Agent":
+                        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+                      "Accept-Language": "sk-SK,sk;q=0.9",
+                    },
+                    signal: AbortSignal.timeout(2500),
+                  });
+                  if (!r.ok) return;
+                  const ct = (r.headers.get("content-type") || "").toLowerCase();
+                  if (!ct.includes("html")) return;
+                  const html = await r.text();
+                  if (html.length > 200) {
+                    extraPages.push({ url: r.url || subUrl, title: municipalityName, html, text: "" });
+                  }
+                } catch {
+                  // ignore unreachable subpage
+                }
+              })
+            );
+            if (extraPages.length > 0) {
               const extraRanked = extractRankedMunicipalEmails(
-                [{ url: r.url || subUrl, title: municipalityName, html, text: "" }],
+                extraPages,
                 effectiveUrl,
                 excludeEmails,
-                reoonCacheMap
+                reoonCacheMap,
+                filterOpts
               );
               if (extraRanked.length > 0) {
                 return {
@@ -2654,134 +2829,143 @@ export async function harvestMissingAndBrokenMunicipalitiesBatch(options?: {
                   source: "web-subpage",
                 };
               }
-            } catch {
-              // ignore unreachable subpage
             }
           }
         }
         return null;
       };
 
-      let found: HarvestOutcome["found"] = null;
-      let eObceFallback: { email: string | null; emailType: "starosta" | "urad"; websiteUrl: string } | null = null;
+      const discoverForMunicipality = async (): Promise<HarvestOutcome["found"]> => {
+        let found: HarvestOutcome["found"] = null;
+        let eObceFallback: { email: string | null; emailType: "starosta" | "urad"; websiteUrl: string } | null = null;
 
-      try {
-        // Krok 1: Crawl známej oficiálnej stránky obce
-        if (websiteUrl) {
-          found = await crawlWebsiteForEmail(websiteUrl);
-          if (found?.websiteUrl) websiteUrl = found.websiteUrl;
-        }
+        try {
+          // Krok 1: Crawl známej oficiálnej stránky obce
+          if (websiteUrl) {
+            found = await crawlWebsiteForEmail(websiteUrl);
+            if (found?.websiteUrl) websiteUrl = found.websiteUrl;
+          }
 
-        // Krok 2: Objavenie oficiálneho webu (e-obce.sk -> uhádnutie domény -> Wikipedia SR) + jeho crawl
-        if (!found) {
-          const dirHit = await fetchEObceDirectoryContact(
-            municipalityName,
-            excludeEmails,
-            reoonCacheMap
-          );
-          if (dirHit) {
-            eObceFallback = dirHit;
-            if (dirHit.websiteUrl) {
-              const crawledDirWeb = await crawlWebsiteForEmail(dirHit.websiteUrl);
-              if (crawledDirWeb) {
-                found = crawledDirWeb;
-              } else if (!websiteUrl) {
-                websiteUrl = dirHit.websiteUrl;
+          // Krok 2: Objavenie oficiálneho webu (e-obce.sk -> uhádnutie domény -> Wikipedia SR) + jeho crawl
+          if (!found) {
+            const dirHit = await fetchEObceDirectoryContact(
+              municipalityName,
+              excludeEmails,
+              reoonCacheMap,
+              filterOpts
+            );
+            if (dirHit) {
+              eObceFallback = dirHit;
+              if (dirHit.websiteUrl) {
+                const crawledDirWeb = await crawlWebsiteForEmail(dirHit.websiteUrl);
+                if (crawledDirWeb) {
+                  found = crawledDirWeb;
+                } else if (!websiteUrl) {
+                  websiteUrl = dirHit.websiteUrl;
+                }
               }
             }
           }
-        }
 
-        if (!found) {
-          const guessedUrl = await guessSlovakMunicipalWebsite(municipalityName);
-          if (guessedUrl) {
-            const crawledGuess = await crawlWebsiteForEmail(guessedUrl);
-            if (crawledGuess) {
-              found = crawledGuess;
-            } else if (!websiteUrl) {
-              websiteUrl = guessedUrl;
-            }
-          }
-        }
-
-        if (!found) {
-          const wikiUrl = await fetchWikipediaMunicipalWebsite(municipalityName);
-          if (wikiUrl) {
-            const crawledWiki = await crawlWebsiteForEmail(wikiUrl);
-            if (crawledWiki) {
-              found = crawledWiki;
-            } else if (!websiteUrl) {
-              websiteUrl = wikiUrl;
-            }
-          }
-        }
-
-        // Krok 3: Skutočné Google vyhľadávanie cez Gemini Grounding
-        if (!found) {
-          const gHit = await searchMunicipalityViaGoogleGrounding(
-            municipalityName,
-            excludeEmails,
-            reoonCacheMap
-          );
-          if (gHit) {
-            if (gHit.websiteUrl) {
-              const crawledGoogleWeb = await crawlWebsiteForEmail(gHit.websiteUrl);
-              if (crawledGoogleWeb) {
-                found = crawledGoogleWeb;
-                if (!found.phone && gHit.phone) found.phone = gHit.phone;
+          if (!found) {
+            const guessedUrl = await guessSlovakMunicipalWebsite(municipalityName);
+            if (guessedUrl) {
+              const crawledGuess = await crawlWebsiteForEmail(guessedUrl);
+              if (crawledGuess) {
+                found = crawledGuess;
               } else if (!websiteUrl) {
-                websiteUrl = gHit.websiteUrl;
+                websiteUrl = guessedUrl;
               }
             }
-            if (!found && gHit.email) {
+          }
+
+          if (!found) {
+            const wikiUrl = await fetchWikipediaMunicipalWebsite(municipalityName);
+            if (wikiUrl) {
+              const crawledWiki = await crawlWebsiteForEmail(wikiUrl);
+              if (crawledWiki) {
+                found = crawledWiki;
+              } else if (!websiteUrl) {
+                websiteUrl = wikiUrl;
+              }
+            }
+          }
+
+          // Krok 3: Skutočné Google vyhľadávanie cez Gemini Grounding
+          if (!found) {
+            const gHit = await searchMunicipalityViaGoogleGrounding(
+              municipalityName,
+              excludeEmails,
+              reoonCacheMap,
+              filterOpts
+            );
+            if (gHit) {
+              if (gHit.websiteUrl) {
+                const crawledGoogleWeb = await crawlWebsiteForEmail(gHit.websiteUrl);
+                if (crawledGoogleWeb) {
+                  found = crawledGoogleWeb;
+                  if (!found.phone && gHit.phone) found.phone = gHit.phone;
+                } else if (!websiteUrl) {
+                  websiteUrl = gHit.websiteUrl;
+                }
+              }
+              if (!found && gHit.email) {
+                found = {
+                  email: gHit.email,
+                  emailType: gHit.emailType,
+                  websiteUrl: gHit.websiteUrl || websiteUrl,
+                  phone: gHit.phone,
+                  source: "google-search",
+                };
+              }
+            }
+          }
+
+          // Krok 4: Záložný fallback (e-obce.sk e-mail -> pôvodný Excel e-mail)
+          if (!found && eObceFallback?.email) {
+            found = {
+              email: eObceFallback.email,
+              emailType: eObceFallback.emailType,
+              websiteUrl: eObceFallback.websiteUrl || websiteUrl,
+              phone: "",
+              source: "e-obce.sk",
+            };
+          }
+
+          if (
+            !found &&
+            item.kind === "MISSING" &&
+            item.catalogItem.excelEmail &&
+            isValidEmail(item.catalogItem.excelEmail) &&
+            !IGNORED_VENDOR_EMAIL_DOMAINS.test(item.catalogItem.excelEmail) &&
+            !excludeEmails.has(item.catalogItem.excelEmail) &&
+            !isBlockedFunctionalRecipient(item.catalogItem.excelEmail).blocked
+          ) {
+            const em = item.catalogItem.excelEmail.toLowerCase();
+            const cached = reoonCacheMap[em];
+            const isDisallowedUnknown =
+              disallowCachedUnknown &&
+              Boolean(cached) &&
+              String(cached?.status || "").toLowerCase() === "unknown";
+            if ((!cached || !isReoonHardRejectedStatus(cached.status)) && !isDisallowedUnknown) {
               found = {
-                email: gHit.email,
-                emailType: gHit.emailType,
-                websiteUrl: gHit.websiteUrl || websiteUrl,
-                phone: gHit.phone,
-                source: "google-search",
+                email: em,
+                emailType: /^(starosta|starostka|primator|primatorka)/i.test(em)
+                  ? "starosta"
+                  : "urad",
+                websiteUrl,
+                phone: "",
+                source: "excel",
               };
             }
           }
+        } catch {
+          found = null;
         }
+        return found;
+      };
 
-        // Krok 4: Záložný fallback (e-obce.sk e-mail -> pôvodný Excel e-mail)
-        if (!found && eObceFallback?.email) {
-          found = {
-            email: eObceFallback.email,
-            emailType: eObceFallback.emailType,
-            websiteUrl: eObceFallback.websiteUrl || websiteUrl,
-            phone: "",
-            source: "e-obce.sk",
-          };
-        }
-
-        if (
-          !found &&
-          item.kind === "MISSING" &&
-          item.catalogItem.excelEmail &&
-          isValidEmail(item.catalogItem.excelEmail) &&
-          !excludeEmails.has(item.catalogItem.excelEmail) &&
-          !isBlockedFunctionalRecipient(item.catalogItem.excelEmail).blocked
-        ) {
-          const em = item.catalogItem.excelEmail.toLowerCase();
-          const cached = reoonCacheMap[em];
-          if (!cached || !isReoonHardRejectedStatus(cached.status)) {
-            found = {
-              email: em,
-              emailType: /^(starosta|starostka|primator|primatorka)/i.test(em)
-                ? "starosta"
-                : "urad",
-              websiteUrl,
-              phone: "",
-              source: "excel",
-            };
-          }
-        }
-      } catch {
-        found = null;
-      }
-
+      const found = await withTimeout(discoverForMunicipality(), 16_000, null);
       outcomes[idx] = { item, found };
     }
   };
@@ -2793,6 +2977,7 @@ export async function harvestMissingAndBrokenMunicipalitiesBatch(options?: {
     existingByEmail.set(c.email.toLowerCase(), c);
   }
 
+  let actualProcessedCount = 0;
   let addedNewCount = 0;
   let repairedBrokenCount = 0;
   let mayorEmailsFound = 0;
@@ -2808,10 +2993,16 @@ export async function harvestMissingAndBrokenMunicipalitiesBatch(options?: {
 
   for (const outcome of outcomes) {
     if (!outcome) continue;
+    actualProcessedCount++;
     const { item, found } = outcome;
+    state.harvestAttemptedAt![item.normKey] = nowIso;
+
+    if (item.kind === "REPAIR") {
+      const muniNk = normalizeMunicipalityLookupKey(item.contact.municipalityName) || item.contact.id;
+      state.harvestAttemptedAt![`repair_muni:${muniNk}`] = nowIso;
+    }
 
     if (!found) {
-      state.harvestAttemptedAt![item.normKey] = nowIso;
       notFoundInBatch++;
       continue;
     }
@@ -2821,19 +3012,18 @@ export async function harvestMissingAndBrokenMunicipalitiesBatch(options?: {
     if (item.kind === "REPAIR") {
       const target = state.contacts.find((c) => c.id === item.contact.id);
       if (!target) {
-        state.harvestAttemptedAt![item.normKey] = nowIso;
         notFoundInBatch++;
         continue;
       }
 
       const duplicate = existingByEmail.get(found.email);
       if (duplicate && duplicate.id !== target.id) {
-        state.harvestAttemptedAt![item.normKey] = nowIso;
         notFoundInBatch++;
         continue;
       }
 
       const oldEmail = target.email;
+      const muniNk = normalizeMunicipalityLookupKey(target.municipalityName) || target.id;
       existingByEmail.delete(oldEmail.toLowerCase());
       target.email = found.email;
       if (found.websiteUrl) target.websiteUrl = found.websiteUrl;
@@ -2851,7 +3041,8 @@ export async function harvestMissingAndBrokenMunicipalitiesBatch(options?: {
         target.notes = target.notes ? `${target.notes} | ${note}` : note;
       }
       existingByEmail.set(found.email, target);
-      delete state.harvestAttemptedAt![item.normKey];
+      state.harvestAttemptedAt![`repair_muni:${muniNk}`] = nowIso;
+      state.harvestAttemptedAt![`repair:${muniNk}:${found.email.toLowerCase()}`] = nowIso;
       repairedBrokenCount++;
       if (found.emailType === "starosta") mayorEmailsFound++;
       else officeEmailsFound++;
@@ -2864,7 +3055,6 @@ export async function harvestMissingAndBrokenMunicipalitiesBatch(options?: {
     } else {
       const duplicate = existingByEmail.get(found.email);
       if (duplicate && !duplicate.bounced) {
-        state.harvestAttemptedAt![item.normKey] = nowIso;
         notFoundInBatch++;
         continue;
       }
@@ -2891,7 +3081,6 @@ export async function harvestMissingAndBrokenMunicipalitiesBatch(options?: {
       };
       state.contacts.unshift(newContact);
       existingByEmail.set(found.email, newContact);
-      delete state.harvestAttemptedAt![item.normKey];
       addedNewCount++;
       if (found.emailType === "starosta") mayorEmailsFound++;
       else officeEmailsFound++;
@@ -2909,7 +3098,7 @@ export async function harvestMissingAndBrokenMunicipalitiesBatch(options?: {
 
   return {
     ok: true,
-    processedInBatch: batchItems.length,
+    processedInBatch: actualProcessedCount,
     addedNewCount,
     repairedBrokenCount,
     mayorEmailsFound,

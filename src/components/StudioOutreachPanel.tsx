@@ -670,15 +670,18 @@ export default function StudioOutreachPanel() {
 
     try {
       let firstCall = true;
+      let stagnantBatches = 0;
+      let prevRemaining = remaining;
       while (!harvestAbortRef.current) {
         const res = await fetch("/api/outreach", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
             action: "HARVEST_MISSING_BATCH",
-            batchSize: 12,
+            batchSize: 8,
             resetAttempted: firstCall && resetAttempted,
           }),
+          signal: AbortSignal.timeout(52000),
         });
         firstCall = false;
 
@@ -733,6 +736,19 @@ export default function StudioOutreachPanel() {
         });
 
         if (remaining === 0 || processedBatch === 0) break;
+        if (remaining >= prevRemaining) {
+          stagnantBatches++;
+          if (stagnantBatches >= 3) {
+            setNotice({
+              type: "err",
+              text: "Doťažovanie sa zastavilo ako ochrana proti opakovaniu rovnakej obce (3 dávky bez zníženia fronty). Skús obnoviť stránku a spustiť znova.",
+            });
+            return;
+          }
+        } else {
+          stagnantBatches = 0;
+        }
+        prevRemaining = remaining;
       }
 
       setNotice({
