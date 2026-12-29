@@ -6,10 +6,14 @@ import {
   saveOutreachState,
   toSafeClientState,
   encryptSecret,
+  getEffectiveReoonApiKey,
   verifyAndTestMailbox,
   importContactsIntoState,
   importRowsIntoState,
   harvestMunicipalContactsFromUrls,
+  harvestMissingAndBrokenMunicipalitiesBatch,
+  startFestivoBulkReoonVerification,
+  pollFestivoBulkReoonVerification,
   runCampaignSendBatch,
   runFullDeliverabilityAudit,
   sanitizeSubjectSpintaxAgainstSpam,
@@ -17,18 +21,36 @@ import {
   type MunicipalContact,
   type OutreachCampaign,
 } from "@/lib/festivoOutreach";
+import { checkReoonBalance, readActiveReoonBulkTask } from "@/lib/reoonVerifier";
 import { parseSpreadsheetBuffer } from "@/lib/spreadsheetParser";
 import { isValidEmail } from "@/lib/security";
 import { requireStudioAuth } from "@/lib/studioAuth";
 
 export const dynamic = "force-dynamic";
+export const maxDuration = 60;
 
 export async function GET(req: NextRequest) {
   const unauthorized = requireStudioAuth(req);
   if (unauthorized) return unauthorized;
   try {
     const state = await loadOutreachState();
-    return NextResponse.json({ ok: true, state: toSafeClientState(state) });
+    const reoonKey = getEffectiveReoonApiKey(state);
+    const [reoonBalance, activeTask] = await Promise.all([
+      reoonKey ? checkReoonBalance(reoonKey) : Promise.resolve(null),
+      readActiveReoonBulkTask(),
+    ]);
+    return NextResponse.json({
+      ok: true,
+      state: toSafeClientState(state),
+      reoonBalance,
+      activeReoonBulkTask: activeTask
+        ? {
+            taskId: activeTask.taskId,
+            submittedCount: activeTask.submittedCount,
+            createdAt: activeTask.createdAt,
+          }
+        : null,
+    });
   } catch (e: unknown) {
     return NextResponse.json(
       { ok: false, error: e instanceof Error ? e.message : "Chyba načítania kampaní." },
@@ -54,6 +76,24 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ ok: true, ...res });
     }
 
+    if (action === "HARVEST_MISSING_BATCH") {
+      const res = await harvestMissingAndBrokenMunicipalitiesBatch({
+        batchSize: Number(body.batchSize || 18),
+        resetAttempted: Boolean(body.resetAttempted),
+      });
+      return NextResponse.json(res);
+    }
+
+    if (action === "START_BULK_REOON") {
+      const res = await startFestivoBulkReoonVerification();
+      return NextResponse.json(res, { status: res.ok ? 200 : 400 });
+    }
+
+    if (action === "POLL_BULK_REOON") {
+      const res = await pollFestivoBulkReoonVerification(String(body.taskId || ""));
+      return NextResponse.json(res, { status: res.ok ? 200 : 502 });
+    }
+
     if (action === "CLEANUP_DELIVERABILITY") {
       const res = await runFullDeliverabilityAudit();
       return NextResponse.json(res);
@@ -70,6 +110,39 @@ export async function POST(req: NextRequest) {
     }
 
     const state = await loadOutreachState();
+
+    if (action === "CHECK_REOON_BALANCE") {
+      const reoonKey = getEffectiveReoonApiKey(state);
+      const reoonBalance = await checkReoonBalance(reoonKey);
+      return NextResponse.json({
+        ok: true,
+        reoonBalance,
+        state: toSafeClientState(state),
+      });
+    }
+
+    if (action === "SAVE_REOON_SETTINGS") {
+      if (typeof body.reoonAllowCatchAll === "boolean") {
+        state.settings.reoonAllowCatchAll = body.reoonAllowCatchAll;
+      }
+      if (typeof body.reoonPreSendGuard === "boolean") {
+        state.settings.reoonPreSendGuard = body.reoonPreSendGuard;
+      }
+      if (body.clearReoonKey === true) {
+        state.settings.encryptedReoonApiKey = "";
+      } else if (typeof body.reoonApiKey === "string" && body.reoonApiKey.trim().length > 0) {
+        state.settings.encryptedReoonApiKey = encryptSecret(body.reoonApiKey.trim());
+      }
+      await saveOutreachState(state);
+      const reoonKey = getEffectiveReoonApiKey(state);
+      const reoonBalance = reoonKey ? await checkReoonBalance(reoonKey) : null;
+      return NextResponse.json({
+        ok: true,
+        message: "Nastavenia Reoon ochrany boli uložené.",
+        reoonBalance,
+        state: toSafeClientState(state),
+      });
+    }
 
     if (action === "SAVE_SETTINGS") {
       const patch = body.settings || {};
@@ -355,6 +428,8 @@ export async function POST(req: NextRequest) {
           phone: String(body.phone || "").trim(),
           notes: String(body.notes || "").trim(),
           unsubscribed: false,
+          reoonStatus: "pending",
+          reoonCheckedAt: null,
           createdAt: new Date().toISOString(),
         };
         state.contacts.unshift(contact);

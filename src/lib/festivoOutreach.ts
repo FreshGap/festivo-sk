@@ -1,12 +1,31 @@
 import crypto from "crypto";
 import dns from "dns";
+import fs from "fs";
+import path from "path";
 import nodemailer, { type Transporter } from "nodemailer";
 import { Resend } from "resend";
 import { loadFestivoJsonObject, saveFestivoJsonObject } from "./festivoStorage";
 import { isValidEmail, validatePublicTargetUrl } from "./security";
-import { crawlMunicipalWebsite } from "./municipalCrawler";
-import { parseCsvMatrix } from "./spreadsheetParser";
+import { crawlMunicipalWebsite, decodeHtmlEntities } from "./municipalCrawler";
+import { parseCsvMatrix, parseSpreadsheetBuffer } from "./spreadsheetParser";
 import { getMunicipalitySizeInfo } from "./municipalPopulation";
+import {
+  checkReoonBalance,
+  verifySingleEmailWithReoon,
+  createReoonBulkTask,
+  getReoonBulkTaskStatus,
+  loadReoonCacheMap,
+  saveReoonCacheEntries,
+  readActiveReoonBulkTask,
+  writeActiveReoonBulkTask,
+  clearActiveReoonBulkTask,
+  isReoonHardRejectedStatus,
+  isReoonStrictApprovedStatus,
+  isReoonStatusAllowedForSending,
+  type ReoonBalanceInfo,
+  type ReoonCachedEntry,
+  type ActiveFestivoReoonBulkTask,
+} from "./reoonVerifier";
 
 const OUTREACH_STORAGE_KEY = "festivo_outreach_v1.json";
 
@@ -22,6 +41,10 @@ export interface MunicipalContact {
   bounced?: boolean;
   bouncedAt?: string | null;
   bounceReason?: string;
+  reoonStatus?: string;
+  reoonSafeToSend?: boolean;
+  reoonCheckedAt?: string | null;
+  emailType?: "starosta" | "urad";
   createdAt: string;
 }
 
@@ -80,6 +103,9 @@ export interface OutreachGlobalSettings {
   blockPartnerTrstin: boolean;
   blockPartnerSmolenice: boolean;
   deliverabilityMigrationVersion?: number;
+  encryptedReoonApiKey?: string;
+  reoonAllowCatchAll?: boolean;
+  reoonPreSendGuard?: boolean;
 }
 
 export interface FestivoOutreachState {
@@ -88,10 +114,13 @@ export interface FestivoOutreachState {
   campaigns: OutreachCampaign[];
   contacts: MunicipalContact[];
   sends: CampaignSendRecord[];
+  harvestAttemptedAt?: Record<string, string>;
 }
 
 export interface SafeOutreachStateForClient {
-  settings: OutreachGlobalSettings;
+  settings: Omit<OutreachGlobalSettings, "encryptedReoonApiKey"> & {
+    hasReoonApiKey: boolean;
+  };
   mailbox: Omit<SmtpMailboxConfig, "encryptedPass"> & { hasPassword: boolean };
   campaigns: OutreachCampaign[];
   contacts: MunicipalContact[];
@@ -103,6 +132,21 @@ export interface SafeOutreachStateForClient {
   scheduleNote: string;
   lastSentAt: string | null;
   cooldownWaitMinutes: number;
+  reoonStats: {
+    verifiedSafeOrRole: number;
+    catchAll: number;
+    pending: number;
+    rejected: number;
+    unknown: number;
+  };
+  catalogStats: {
+    totalCatalogMunicipalities: number;
+    coveredMunicipalities: number;
+    missingMunicipalities: number;
+    brokenContactsToRepair: number;
+    remainingHarvestQueue: number;
+    attemptedNoEmailCount: number;
+  };
 }
 
 function getCipherKey(): Buffer {
@@ -327,6 +371,9 @@ function buildDefaultState(): FestivoOutreachState {
       blockPartnerTrstin: true,
       blockPartnerSmolenice: true,
       deliverabilityMigrationVersion: 0,
+      encryptedReoonApiKey: "",
+      reoonAllowCatchAll: false,
+      reoonPreSendGuard: true,
     },
     mailbox: {
       provider: "smtp",
@@ -344,6 +391,7 @@ function buildDefaultState(): FestivoOutreachState {
     campaigns: defaultCampaigns,
     contacts: [],
     sends: [],
+    harvestAttemptedAt: {},
   };
 }
 
@@ -586,11 +634,14 @@ export function applyDeliverabilityCleanupToState(state: FestivoOutreachState): 
         if (exactFix?.websiteUrl) {
           c.websiteUrl = exactFix.websiteUrl;
         }
-        // Opravený kontakt na novú funkčnú adresu znovu povolíme
+        // Opravený kontakt na novú funkčnú adresu znovu povolíme a resetujeme Reoon stav
         c.unsubscribed = false;
         c.bounced = false;
         c.bouncedAt = null;
         c.bounceReason = undefined;
+        c.reoonStatus = "pending";
+        c.reoonSafeToSend = undefined;
+        c.reoonCheckedAt = null;
         if (!c.notes.includes(fixNote)) {
           c.notes = c.notes ? `${c.notes} | ${fixNote}` : fixNote;
         }
@@ -695,6 +746,15 @@ export async function loadOutreachState(): Promise<FestivoOutreachState> {
           ? data.settings.blockPartnerSmolenice
           : true,
       deliverabilityMigrationVersion: Number(data.settings?.deliverabilityMigrationVersion || 0),
+      encryptedReoonApiKey:
+        typeof data.settings?.encryptedReoonApiKey === "string"
+          ? data.settings.encryptedReoonApiKey
+          : "",
+      reoonAllowCatchAll: Boolean(data.settings?.reoonAllowCatchAll),
+      reoonPreSendGuard:
+        typeof data.settings?.reoonPreSendGuard === "boolean"
+          ? data.settings.reoonPreSendGuard
+          : true,
     },
     mailbox: { ...fallback.mailbox, ...(data.mailbox || {}) },
     campaigns:
@@ -703,6 +763,10 @@ export async function loadOutreachState(): Promise<FestivoOutreachState> {
         : fallback.campaigns,
     contacts: Array.isArray(data.contacts) ? data.contacts : [],
     sends: Array.isArray(data.sends) ? data.sends : [],
+    harvestAttemptedAt:
+      data.harvestAttemptedAt && typeof data.harvestAttemptedAt === "object"
+        ? data.harvestAttemptedAt
+        : {},
   };
 
   if (
@@ -815,6 +879,262 @@ export function getEmailCooldownStatus(
   return { ready: true, waitMinutes: 0, lastSentAt, minGapMinutes };
 }
 
+export function getEffectiveReoonApiKey(state: FestivoOutreachState): string {
+  const fromSettings = decryptSecret(state.settings.encryptedReoonApiKey || "").trim();
+  return fromSettings || String(process.env.REOON_API_KEY || "").trim();
+}
+
+interface CatalogMunicipalityItem {
+  municipalityName: string;
+  normKey: string;
+  baseNormKey: string;
+  websiteUrl: string;
+  domainKey: string;
+  excelEmail: string;
+}
+
+const GENERIC_CATALOG_DOMAINS = new Set([
+  "gmail.com",
+  "googlemail.com",
+  "centrum.sk",
+  "azet.sk",
+  "zoznam.sk",
+  "post.sk",
+  "atlas.sk",
+  "pobox.sk",
+  "yahoo.com",
+  "outlook.com",
+  "hotmail.com",
+  "icloud.com",
+  "zoho.eu",
+  "zohomail.eu",
+  "zoho.com",
+  "e-obce.sk",
+  "obce.sk",
+  "dcom.sk",
+  "wircom.sk",
+  "stonline.sk",
+  "slovanet.sk",
+  "orangemail.sk",
+  "szm.sk",
+  "chello.sk",
+  "inmail.sk",
+  "nextra.sk",
+  "vnet.sk",
+  "satro.sk",
+  "upcmail.sk",
+  "telecom.sk",
+  "t-com.sk",
+  "mag-net.sk",
+  "kis.sk",
+  "obec.sk",
+]);
+
+function normalizeMunicipalityLookupKey(name: string): string {
+  return String(name || "")
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .replace(/\b(obec|mesto|mestska\s+cast)\b/g, " ")
+    .replace(/[–—\-_,.;:]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function stripDistrictParens(name: string): string {
+  return String(name || "").replace(/\s*\(okres\s+[^)]+\)\s*/gi, " ").trim();
+}
+
+function extractSpecificDomainKey(urlOrEmail: string): string {
+  const raw = String(urlOrEmail || "").trim().toLowerCase();
+  if (!raw) return "";
+  let host = "";
+  if (raw.includes("@")) {
+    host = raw.split("@")[1] || "";
+  } else {
+    try {
+      const parsed = new URL(raw.startsWith("http") ? raw : `https://${raw}`);
+      host = parsed.hostname;
+    } catch {
+      host = raw.replace(/^https?:\/\//, "").split("/")[0] || "";
+    }
+  }
+  host = host.replace(/^www\./, "").replace(/\.+$/, "");
+  if (!host || !host.includes(".")) return "";
+  if (GENERIC_CATALOG_DOMAINS.has(host) || host.endsWith(".dcom.sk")) return "";
+  return host;
+}
+
+let cachedCatalog: CatalogMunicipalityItem[] | null = null;
+
+function getMasterMunicipalityCatalog(): CatalogMunicipalityItem[] {
+  if (cachedCatalog) return cachedCatalog;
+
+  const candidates = [
+    path.join(process.cwd(), "src", "data", "zoznam_obci_sr_a_z.xlsx"),
+    path.join(process.cwd(), "zoznam_obci_sr_a_z.xlsx"),
+  ];
+  const filePath = candidates.find((p) => fs.existsSync(p));
+  if (!filePath) return [];
+
+  try {
+    const buf = fs.readFileSync(filePath);
+    const rows = parseSpreadsheetBuffer(buf, "zoznam_obci_sr_a_z.xlsx");
+    if (rows.length < 2) return [];
+
+    const items: CatalogMunicipalityItem[] = [];
+    const seenKeys = new Set<string>();
+    for (let i = 1; i < rows.length; i++) {
+      const r = rows[i];
+      const municipalityName = String(r[0] || "").trim();
+      if (!municipalityName) continue;
+      const websiteUrl = String(r[1] || "").trim();
+      const excelEmail = String(r[2] || "").trim().toLowerCase();
+      const normKey = normalizeMunicipalityLookupKey(municipalityName);
+      if (!normKey || seenKeys.has(normKey)) continue;
+      seenKeys.add(normKey);
+
+      const baseNormKey = normalizeMunicipalityLookupKey(stripDistrictParens(municipalityName));
+      const domainKey = extractSpecificDomainKey(websiteUrl) || extractSpecificDomainKey(excelEmail);
+
+      items.push({
+        municipalityName,
+        normKey,
+        baseNormKey,
+        websiteUrl,
+        domainKey,
+        excelEmail,
+      });
+    }
+
+    cachedCatalog = items;
+    return items;
+  } catch (err) {
+    console.warn("[FestivoOutreach] Failed to load master municipality catalog:", err);
+    return [];
+  }
+}
+
+function computeCatalogCoverage(state: FestivoOutreachState): {
+  catalog: CatalogMunicipalityItem[];
+  brokenContacts: MunicipalContact[];
+  missingItems: CatalogMunicipalityItem[];
+  remainingQueue: Array<
+    | { kind: "REPAIR"; normKey: string; contact: MunicipalContact; catalogItem?: CatalogMunicipalityItem }
+    | { kind: "MISSING"; normKey: string; catalogItem: CatalogMunicipalityItem }
+  >;
+  stats: SafeOutreachStateForClient["catalogStats"];
+} {
+  const catalog = getMasterMunicipalityCatalog();
+  const attempted = state.harvestAttemptedAt || {};
+
+  const contactsByNormKey = new Map<string, MunicipalContact>();
+  const contactsByDomain = new Map<string, MunicipalContact>();
+  const baseKeyCounts = new Map<string, number>();
+
+  for (const item of catalog) {
+    baseKeyCounts.set(item.baseNormKey, (baseKeyCounts.get(item.baseNormKey) || 0) + 1);
+  }
+
+  for (const c of state.contacts) {
+    const nk = normalizeMunicipalityLookupKey(c.municipalityName);
+    if (nk) contactsByNormKey.set(nk, c);
+    const dk = extractSpecificDomainKey(c.websiteUrl) || extractSpecificDomainKey(c.email);
+    if (dk) contactsByDomain.set(dk, c);
+  }
+
+  const findCatalogForContact = (c: MunicipalContact): CatalogMunicipalityItem | undefined => {
+    const nk = normalizeMunicipalityLookupKey(c.municipalityName);
+    const dk = extractSpecificDomainKey(c.websiteUrl) || extractSpecificDomainKey(c.email);
+    return catalog.find(
+      (item) =>
+        item.normKey === nk ||
+        (dk && item.domainKey && item.domainKey === dk) ||
+        (item.baseNormKey === nk && baseKeyCounts.get(item.baseNormKey) === 1)
+    );
+  };
+
+  const brokenContacts = state.contacts.filter((c) => {
+    if (isPartnerMunicipalityBlocked(c, state.settings) !== null) return false;
+    return Boolean(c.bounced) || isReoonHardRejectedStatus(c.reoonStatus);
+  });
+
+  const missingItems: CatalogMunicipalityItem[] = [];
+  let coveredMunicipalities = 0;
+
+  for (const item of catalog) {
+    const directMatch =
+      contactsByNormKey.get(item.normKey) ||
+      (item.domainKey ? contactsByDomain.get(item.domainKey) : undefined) ||
+      (baseKeyCounts.get(item.baseNormKey) === 1 ? contactsByNormKey.get(item.baseNormKey) : undefined);
+
+    if (directMatch) {
+      coveredMunicipalities++;
+      continue;
+    }
+
+    if (
+      isPartnerMunicipalityBlocked(
+        { municipalityName: item.municipalityName, email: item.excelEmail, websiteUrl: item.websiteUrl },
+        state.settings
+      ) !== null
+    ) {
+      coveredMunicipalities++;
+      continue;
+    }
+
+    missingItems.push(item);
+  }
+
+  const remainingQueue: Array<
+    | { kind: "REPAIR"; normKey: string; contact: MunicipalContact; catalogItem?: CatalogMunicipalityItem }
+    | { kind: "MISSING"; normKey: string; catalogItem: CatalogMunicipalityItem }
+  > = [];
+
+  for (const c of brokenContacts) {
+    const nk = normalizeMunicipalityLookupKey(c.municipalityName) || c.id;
+    const repairKey = `repair:${nk}:${c.email.toLowerCase()}`;
+    if (attempted[repairKey]) continue;
+    remainingQueue.push({
+      kind: "REPAIR",
+      normKey: repairKey,
+      contact: c,
+      catalogItem: findCatalogForContact(c),
+    });
+  }
+
+  for (const item of missingItems) {
+    if (attempted[item.normKey]) continue;
+    remainingQueue.push({
+      kind: "MISSING",
+      normKey: item.normKey,
+      catalogItem: item,
+    });
+  }
+
+  const attemptedNoEmailCount =
+    missingItems.filter((item) => Boolean(attempted[item.normKey])).length +
+    brokenContacts.filter((c) => {
+      const nk = normalizeMunicipalityLookupKey(c.municipalityName) || c.id;
+      return Boolean(attempted[`repair:${nk}:${c.email.toLowerCase()}`]);
+    }).length;
+
+  return {
+    catalog,
+    brokenContacts,
+    missingItems,
+    remainingQueue,
+    stats: {
+      totalCatalogMunicipalities: catalog.length,
+      coveredMunicipalities,
+      missingMunicipalities: missingItems.length,
+      brokenContactsToRepair: brokenContacts.length,
+      remainingHarvestQueue: remainingQueue.length,
+      attemptedNoEmailCount,
+    },
+  };
+}
+
 export function toSafeClientState(state: FestivoOutreachState): SafeOutreachStateForClient {
   const clock = getBratislavaClock(
     state.settings.activeHoursStart,
@@ -830,9 +1150,37 @@ export function toSafeClientState(state: FestivoOutreachState): SafeOutreachStat
 
   const remainingToday = Math.max(0, state.settings.dailyLimit - sentTodayCount);
   const { encryptedPass, ...restMailbox } = state.mailbox;
+  const { encryptedReoonApiKey, ...restSettings } = state.settings;
+
+  let verifiedSafeOrRole = 0;
+  let catchAll = 0;
+  let pending = 0;
+  let rejected = 0;
+  let unknown = 0;
+
+  for (const c of state.contacts) {
+    const st = String(c.reoonStatus || "").trim().toLowerCase();
+    if (c.bounced || isReoonHardRejectedStatus(st)) {
+      rejected++;
+    } else if (isReoonStrictApprovedStatus(st)) {
+      verifiedSafeOrRole++;
+    } else if (st === "catch_all") {
+      catchAll++;
+    } else if (st === "unknown") {
+      unknown++;
+    } else if (!c.unsubscribed) {
+      pending++;
+    }
+  }
+
+  const coverage = computeCatalogCoverage(state);
 
   return {
-    settings: state.settings,
+    settings: {
+      ...restSettings,
+      hasReoonApiKey:
+        Boolean(encryptedReoonApiKey) || Boolean((process.env.REOON_API_KEY || "").trim()),
+    },
     mailbox: {
       ...restMailbox,
       hasPassword: Boolean(encryptedPass) || Boolean(process.env.SMTP_PASS),
@@ -847,6 +1195,14 @@ export function toSafeClientState(state: FestivoOutreachState): SafeOutreachStat
     scheduleNote: clock.note,
     lastSentAt: cooldown.lastSentAt,
     cooldownWaitMinutes: cooldown.waitMinutes,
+    reoonStats: {
+      verifiedSafeOrRole,
+      catchAll,
+      pending,
+      rejected,
+      unknown,
+    },
+    catalogStats: coverage.stats,
   };
 }
 
@@ -1225,6 +1581,322 @@ export function importContactsIntoState(
   return importRowsIntoState(state, rows);
 }
 
+const IGNORED_VENDOR_EMAIL_DOMAINS =
+  /(webygroup|webyportal|igalileo|galileo|webex|osobnyudaj|lomtec|corageo|moderneobce|teledom|gemernet|eworks|wixpress|sentry|example\.|w3\.org|schema\.org|zdruzeniedeus|e-obce\.sk|obce\.sk|slovakregion\.sk|wordpress|jquery|bootstrap|cloudflare)/i;
+
+const NON_LEADERSHIP_LOCAL_RE =
+  /^(matrika|skola|skolka|zs|ms|kniznica|dpo|gdpr|zodpovedna|stavebny|kontrolor|hlavnykontrolor|farnost|cintorin|odpad|odpady|uctaren)@/i;
+
+function decodeCloudflareEmail(hex: string): string {
+  try {
+    const clean = String(hex || "").trim();
+    if (clean.length < 4 || clean.length % 2 !== 0) return "";
+    const key = parseInt(clean.slice(0, 2), 16);
+    if (!Number.isFinite(key)) return "";
+    let out = "";
+    for (let i = 2; i < clean.length; i += 2) {
+      const byte = parseInt(clean.slice(i, i + 2), 16);
+      if (!Number.isFinite(byte)) return "";
+      out += String.fromCharCode(byte ^ key);
+    }
+    return out.trim().toLowerCase();
+  } catch {
+    return "";
+  }
+}
+
+function deobfuscateEmailText(raw: string): string {
+  let out = decodeHtmlEntities(String(raw || ""));
+  // Zlúč jednoduché JS reťazce typu "starosta" + "@" + "obec.sk"
+  for (let pass = 0; pass < 3; pass++) {
+    out = out.replace(
+      /['"]([a-zA-Z0-9._%+-]+)['"]\s*\+\s*['"]([a-zA-Z0-9.@_%+-]+)['"]/g,
+      "$1$2"
+    );
+  }
+  out = out
+    .replace(/(\[at\]|\(at\)|\[zavin[aá][čc]\]|\(zavin[aá][čc]\))/gi, "@")
+    .replace(/(\[dot\]|\(dot\)|\[bodka\]|\(bodka\))/gi, ".");
+  return out;
+}
+
+function extractRankedMunicipalEmails(
+  pages: Array<{ url: string; title: string; html: string; text: string }>,
+  websiteUrl: string,
+  excludeEmails: Set<string>,
+  reoonCacheMap: Record<string, ReoonCachedEntry>
+): Array<{ email: string; score: number; emailType: "starosta" | "urad" }> {
+  const evidence = new Map<string, { contexts: string[]; pageHints: string[] }>();
+  const siteBaseDomain = extractSpecificDomainKey(websiteUrl);
+  const emailScanRe = /[a-zA-Z0-9._%+-]+@[a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)*\.[a-zA-Z]{2,10}/g;
+
+  const register = (rawEmail: string, ctx: string, hint: string) => {
+    const mail = repairTruncatedMunicipalEmail(rawEmail)
+      .replace(/^[.,;:'"<>()[\]]+|[.,;:'"<>()[\]]+$/g, "")
+      .trim()
+      .toLowerCase();
+    if (!mail || /\.(png|jpg|jpeg|gif|svg|webp|css|js|pdf|ico|woff|ttf|doc|docx|xls|xlsx)$/i.test(mail)) {
+      return;
+    }
+    if (IGNORED_VENDOR_EMAIL_DOMAINS.test(mail)) return;
+    if (NON_LEADERSHIP_LOCAL_RE.test(mail)) return;
+    if (!isValidEmail(mail) || isBlockedFunctionalRecipient(mail).blocked) return;
+    if (excludeEmails.has(mail)) return;
+    const cached = reoonCacheMap[mail];
+    if (cached && isReoonHardRejectedStatus(cached.status)) return;
+
+    const entry = evidence.get(mail) || { contexts: [], pageHints: [] };
+    entry.contexts.push(ctx);
+    entry.pageHints.push(hint);
+    evidence.set(mail, entry);
+  };
+
+  for (const pg of pages) {
+    const hint = `${pg.url} ${pg.title}`;
+    const rawHtml = pg.html || "";
+
+    // 1. Cloudflare XOR data-cfemail & /cdn-cgi/l/email-protection#...
+    const cfAttrRe = /data-cfemail\s*=\s*["']([0-9a-fA-F]+)["']/gi;
+    let cf: RegExpExecArray | null;
+    while ((cf = cfAttrRe.exec(rawHtml)) !== null) {
+      const decoded = decodeCloudflareEmail(cf[1]);
+      if (decoded.includes("@")) {
+        register(
+          decoded,
+          rawHtml.slice(Math.max(0, cf.index - 180), Math.min(rawHtml.length, cf.index + 120)),
+          hint
+        );
+      }
+    }
+    const cfHrefRe = /\/cdn-cgi\/l\/email-protection#([0-9a-fA-F]+)/gi;
+    while ((cf = cfHrefRe.exec(rawHtml)) !== null) {
+      const decoded = decodeCloudflareEmail(cf[1]);
+      if (decoded.includes("@")) {
+        register(
+          decoded,
+          rawHtml.slice(Math.max(0, cf.index - 180), Math.min(rawHtml.length, cf.index + 120)),
+          hint
+        );
+      }
+    }
+
+    // 2. mailto: odkazy s percent/HTML dekódovaním
+    const mailtoRe = /href\s*=\s*["']mailto:([^"'?#]+)["']/gi;
+    let mm: RegExpExecArray | null;
+    while ((mm = mailtoRe.exec(rawHtml)) !== null) {
+      let decoded = mm[1];
+      try {
+        decoded = decodeURIComponent(decoded);
+      } catch {
+        // ignore bad percent sequence
+      }
+      decoded = deobfuscateEmailText(decoded);
+      const ctx = rawHtml.slice(Math.max(0, mm.index - 180), Math.min(rawHtml.length, mm.index + 120));
+      for (const part of decoded.split(/[,;\s]+/)) {
+        if (part.includes("@")) register(part, ctx, hint);
+      }
+    }
+
+    // 3. De-obfuskovaný HTML text (vrátane JS concatenation pred odstránením <script>)
+    const sources = [deobfuscateEmailText(pg.text || ""), deobfuscateEmailText(rawHtml)];
+    for (const src of sources) {
+      let m: RegExpExecArray | null;
+      emailScanRe.lastIndex = 0;
+      while ((m = emailScanRe.exec(src)) !== null) {
+        const ctx = src.slice(Math.max(0, m.index - 180), Math.min(src.length, m.index + 120));
+        register(m[0], ctx, hint);
+      }
+    }
+  }
+
+  const ranked = Array.from(evidence.entries()).map(([email, ev]) => {
+    const lower = email.toLowerCase();
+    const local = lower.split("@")[0] || "";
+    const domain = lower.split("@")[1]?.replace(/^www\./, "") || "";
+    let score = 0;
+    let emailType: "starosta" | "urad" = "urad";
+
+    if (/^(starosta|starostka|primator|primatorka|kancelaria[._-]?primator|sekretariat[._-]?starost)/i.test(local)) {
+      score += 280;
+      emailType = "starosta";
+    } else if (/^(starosta|starostka|primator|primatorka)[._-]/i.test(local)) {
+      score += 240;
+      emailType = "starosta";
+    } else if (/^(obec|ocu|ou|obecnyurad|obecny\.urad|urad|mesto|msu|sekretariat|podatelna|epodatelna|kancelaria)$/i.test(local)) {
+      score += 115;
+      emailType = "urad";
+    } else if (/^(info|kontakt)$/i.test(local)) {
+      score += 85;
+      emailType = "urad";
+    } else {
+      score += 25;
+    }
+
+    for (const ctx of ev.contexts) {
+      const cleanCtx = ctx.replace(/<[^>]+>/g, " ").toLowerCase();
+      const mentionsMayor = /(starost[aeyk]|starostk[ay]|prim[aá]tor|prim[aá]tork|štatutár)/.test(cleanCtx);
+      const mentionsExcludedRole = /(z[aá]stup|viceprim|kontrol[oó]r|matrik|[uú]čt|uct|dpo|gdpr|stavebn|tajomn[ií]k|prednost)/.test(cleanCtx);
+      if (mentionsMayor && !mentionsExcludedRole) {
+        score += 195;
+        emailType = "starosta";
+        break;
+      }
+    }
+
+    for (const h of ev.pageHints) {
+      if (/(starost|primator|primátor|vedenie)/i.test(h)) {
+        score += 35;
+        break;
+      }
+    }
+
+    if (siteBaseDomain && (domain === siteBaseDomain || domain.endsWith(`.${siteBaseDomain}`))) {
+      score += 120;
+    }
+
+    // Prefer cached safe/role addresses
+    const cached = reoonCacheMap[lower];
+    if (cached && isReoonStrictApprovedStatus(cached.status)) {
+      score += 30;
+    }
+
+    return { email, score, emailType };
+  });
+
+  ranked.sort((a, b) => b.score - a.score);
+  return ranked;
+}
+
+function toAsciiSlug(text: string): string {
+  return String(text || "")
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "");
+}
+
+async function fetchEObceDirectoryContact(
+  municipalityName: string,
+  excludeEmails: Set<string>,
+  reoonCacheMap: Record<string, ReoonCachedEntry>
+): Promise<{ email: string; emailType: "starosta" | "urad"; websiteUrl: string } | null> {
+  const districtMatch = municipalityName.match(/\(okres\s+([^)]+)\)/i);
+  const baseName = stripDistrictParens(municipalityName)
+    .replace(/^(obec|mesto)\s+/i, "")
+    .replace(/^(Bratislava|Košice)\s*[-–]\s*mestsk[áa]\s+[čc]as[ťt]\s+/i, "")
+    .trim();
+  const baseSlug = toAsciiSlug(baseName);
+  if (!baseSlug || baseSlug.length < 2) return null;
+
+  const candidateUrls: string[] = [];
+  if (districtMatch?.[1]) {
+    const distSlug = toAsciiSlug(districtMatch[1]);
+    if (distSlug) {
+      candidateUrls.push(`https://www.e-obce.sk/obec/${baseSlug}-${distSlug}/${baseSlug}-${distSlug}.html`);
+      candidateUrls.push(`https://www.e-obce.sk/obec/${baseSlug}_${distSlug}/${baseSlug}.html`);
+    }
+  }
+  candidateUrls.push(`https://www.e-obce.sk/obec/${baseSlug}/${baseSlug}.html`);
+
+  for (const url of candidateUrls) {
+    try {
+      const res = await fetch(url, {
+        headers: {
+          "User-Agent":
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+          "Accept-Language": "sk-SK,sk;q=0.9",
+        },
+        signal: AbortSignal.timeout(6000),
+      });
+      if (!res.ok) continue;
+      const html = await res.text();
+      if (!html || html.length < 500) continue;
+
+      let discoveredWeb = "";
+      const webCellMatch = html.match(/Web:\s*<\/div>\s*<\/td>\s*<td[^>]*>([\s\S]*?)<\/td>/i);
+      if (webCellMatch?.[1]) {
+        const hrefMatch = webCellMatch[1].match(/href\s*=\s*["'](https?:\/\/[^"']+)["']/i);
+        if (hrefMatch?.[1] && !/(e-obce\.sk|facebook\.com|instagram\.com)/i.test(hrefMatch[1])) {
+          discoveredWeb = hrefMatch[1].trim();
+        }
+      }
+
+      const emailCellMatch = html.match(/Email:\s*<\/div>\s*<\/td>\s*<td[^>]*>([\s\S]*?)<\/td>/i);
+      const cellHtml = emailCellMatch?.[1] || "";
+      if (!cellHtml) continue;
+
+      const ranked = extractRankedMunicipalEmails(
+        [{ url, title: municipalityName, html: cellHtml, text: "" }],
+        discoveredWeb,
+        excludeEmails,
+        reoonCacheMap
+      );
+      if (ranked.length > 0) {
+        return {
+          email: ranked[0].email,
+          emailType: ranked[0].emailType,
+          websiteUrl: discoveredWeb,
+        };
+      }
+    } catch {
+      // Ignore unreachable directory page
+    }
+  }
+  return null;
+}
+
+async function guessSlovakMunicipalWebsite(municipalityName: string): Promise<string> {
+  const baseName = stripDistrictParens(municipalityName)
+    .replace(/^(obec|mesto)\s+/i, "")
+    .trim();
+  const hyphenSlug = toAsciiSlug(baseName);
+  const compactSlug = hyphenSlug.replace(/-/g, "");
+  if (!compactSlug || compactSlug.length < 3) return "";
+
+  const normalizedTarget = normalizeMunicipalityLookupKey(baseName);
+  const candidates = Array.from(
+    new Set([
+      `https://www.${compactSlug}.sk`,
+      `https://www.obec${compactSlug}.sk`,
+      `https://www.${hyphenSlug}.sk`,
+      `https://www.${compactSlug}.dcom.sk`,
+    ])
+  );
+
+  for (const url of candidates) {
+    try {
+      const res = await fetch(url, {
+        headers: {
+          "User-Agent":
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+        },
+        redirect: "follow",
+        signal: AbortSignal.timeout(3500),
+      });
+      if (!res.ok) continue;
+      const ct = (res.headers.get("content-type") || "").toLowerCase();
+      if (!ct.includes("html")) continue;
+      const html = (await res.text()).slice(0, 6000);
+      const titleMatch = html.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
+      const titleText = decodeHtmlEntities(titleMatch?.[1] || "")
+        .normalize("NFD")
+        .replace(/[\u0300-\u036f]/g, "")
+        .toLowerCase();
+      if (
+        normalizedTarget.length >= 3 &&
+        titleText.includes(normalizedTarget) &&
+        /(obec|mesto|ofici[aá]ln|samospr[aá]v|[uú]rad)/i.test(titleText)
+      ) {
+        return res.url || url;
+      }
+    } catch {
+      // Ignore unreachable candidate
+    }
+  }
+  return "";
+}
+
 export async function harvestMunicipalContactsFromUrls(
   urlsText: string
 ): Promise<{
@@ -1244,7 +1916,10 @@ export async function harvestMunicipalContactsFromUrls(
     .filter(Boolean)
     .slice(0, 15); // Max 15 webov obcí na jednu dávku
 
-  const state = await loadOutreachState();
+  const [state, reoonCacheMap] = await Promise.all([
+    loadOutreachState(),
+    loadReoonCacheMap(),
+  ]);
   const existingByEmail = new Map(state.contacts.map((c) => [c.email.toLowerCase(), c]));
   const harvested: Array<{
     url: string;
@@ -1254,9 +1929,6 @@ export async function harvestMunicipalContactsFromUrls(
     error?: string;
   }> = [];
   let addedCount = 0;
-
-  const IGNORED_EMAIL_DOMAINS =
-    /(webygroup|webyportal|igalileo|galileo|webex|osobnyudaj|lomtec|corageo|sentry|example|w3\.org|schema\.org)/i;
 
   for (const rawUrl of rawUrls) {
     const check = validatePublicTargetUrl(rawUrl);
@@ -1300,49 +1972,25 @@ export async function harvestMunicipalContactsFromUrls(
         guessName = `Obec ${host.split(".")[0]}`;
       }
 
-      const emailEvidence = new Map<string, { contexts: string[]; pageHints: string[] }>();
       let foundPhone = "";
-      const emailScanRe = /[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,10}/g;
-
       for (const pg of crawl.pages) {
-        const scanSource = (src: string) => {
-          let m: RegExpExecArray | null;
-          emailScanRe.lastIndex = 0;
-          while ((m = emailScanRe.exec(src)) !== null) {
-            const mail = repairTruncatedMunicipalEmail(m[0]);
-            if (/\.(png|jpg|jpeg|gif|svg|webp|css|js|pdf)$/i.test(mail)) continue;
-            if (IGNORED_EMAIL_DOMAINS.test(mail)) continue;
-            if (!isValidEmail(mail) || isBlockedFunctionalRecipient(mail).blocked) continue;
-
-            const ctx = src.slice(Math.max(0, m.index - 180), Math.min(src.length, m.index + 120));
-            const entry = emailEvidence.get(mail) || { contexts: [], pageHints: [] };
-            entry.contexts.push(ctx);
-            entry.pageHints.push(`${pg.url} ${pg.title}`);
-            emailEvidence.set(mail, entry);
-          }
-        };
-
-        scanSource(pg.text);
-        scanSource(pg.html);
-
         if (!foundPhone) {
           const telMatch = pg.text.match(/(\+421|0)\s*\d{2,3}[\s/-]?\d{3}[\s/-]?\d{3}/);
           if (telMatch) foundPhone = telMatch[0].trim();
         }
       }
 
-      const scoredEmails = Array.from(emailEvidence.entries())
-        .map(([email, ev]) => ({
-          email,
-          score: scoreEmailPriority(email, ev.contexts, ev.pageHints),
-        }))
-        .sort((a, b) => b.score - a.score);
-
+      const scoredEmails = extractRankedMunicipalEmails(
+        crawl.pages,
+        crawl.rootUrl,
+        new Set(),
+        reoonCacheMap
+      );
       const top = scoredEmails[0];
       const rankedEmails = scoredEmails.map((s) => s.email);
       const emailType: "starosta" | "vseobecny" | "none" = !top
         ? "none"
-        : top.score >= 150
+        : top.emailType === "starosta"
         ? "starosta"
         : "vseobecny";
 
@@ -1351,6 +1999,7 @@ export async function harvestMunicipalContactsFromUrls(
           emailType === "starosta"
             ? "Priamy e-mail starostu/primátora"
             : "Všeobecný e-mail úradu (priamy e-mail starostu sa na webe nenašiel)";
+        const cached = reoonCacheMap[top.email];
 
         const newContact: MunicipalContact = {
           id: crypto.randomUUID(),
@@ -1366,6 +2015,10 @@ export async function harvestMunicipalContactsFromUrls(
               ? `${roleLabel} • Ďalšie e-maily: ${rankedEmails.slice(1, 4).join(", ")}`
               : roleLabel,
           unsubscribed: false,
+          reoonStatus: cached?.status || "pending",
+          reoonSafeToSend: cached?.isSafeToSend,
+          reoonCheckedAt: cached?.checkedAt || null,
+          emailType: top.emailType,
           createdAt: new Date().toISOString(),
         };
         state.contacts.unshift(newContact);
@@ -1395,6 +2048,632 @@ export async function harvestMunicipalContactsFromUrls(
   }
 
   return { harvested, addedCount, state: toSafeClientState(state) };
+}
+
+export async function harvestMissingAndBrokenMunicipalitiesBatch(options?: {
+  batchSize?: number;
+  resetAttempted?: boolean;
+}): Promise<{
+  ok: boolean;
+  processedInBatch: number;
+  addedNewCount: number;
+  repairedBrokenCount: number;
+  mayorEmailsFound: number;
+  officeEmailsFound: number;
+  notFoundInBatch: number;
+  remainingQueueCount: number;
+  sampleFinds: Array<{
+    municipalityName: string;
+    email: string;
+    emailType: "starosta" | "urad";
+    action: "ADDED" | "REPAIRED";
+  }>;
+  state: SafeOutreachStateForClient;
+}> {
+  const [state, reoonCacheMap] = await Promise.all([
+    loadOutreachState(),
+    loadReoonCacheMap(),
+  ]);
+
+  if (options?.resetAttempted) {
+    state.harvestAttemptedAt = {};
+  } else if (!state.harvestAttemptedAt) {
+    state.harvestAttemptedAt = {};
+  }
+
+  const coverage = computeCatalogCoverage(state);
+  const batchLimit = Math.max(1, Math.min(25, Number(options?.batchSize || 18) || 18));
+  const batchItems = coverage.remainingQueue.slice(0, batchLimit);
+
+  if (batchItems.length === 0) {
+    if (options?.resetAttempted) {
+      await saveOutreachState(state);
+    }
+    return {
+      ok: true,
+      processedInBatch: 0,
+      addedNewCount: 0,
+      repairedBrokenCount: 0,
+      mayorEmailsFound: 0,
+      officeEmailsFound: 0,
+      notFoundInBatch: 0,
+      remainingQueueCount: 0,
+      sampleFinds: [],
+      state: toSafeClientState(state),
+    };
+  }
+
+  type HarvestOutcome = {
+    item: (typeof batchItems)[number];
+    found: {
+      email: string;
+      emailType: "starosta" | "urad";
+      websiteUrl: string;
+      phone: string;
+      source: string;
+    } | null;
+  };
+
+  const outcomes: HarvestOutcome[] = new Array(batchItems.length);
+  let cursor = 0;
+  const CONCURRENCY = Math.min(6, batchItems.length);
+
+  const worker = async () => {
+    while (true) {
+      const idx = cursor++;
+      if (idx >= batchItems.length) return;
+      const item = batchItems[idx];
+
+      const municipalityName =
+        item.kind === "REPAIR" ? item.contact.municipalityName : item.catalogItem.municipalityName;
+      let websiteUrl =
+        (item.kind === "REPAIR"
+          ? item.contact.websiteUrl || item.catalogItem?.websiteUrl || ""
+          : item.catalogItem.websiteUrl || "");
+
+      const excludeEmails = new Set<string>();
+      if (item.kind === "REPAIR" && item.contact.email) {
+        excludeEmails.add(item.contact.email.toLowerCase().trim());
+      }
+
+      let found: HarvestOutcome["found"] = null;
+
+      try {
+        if (!websiteUrl) {
+          websiteUrl = await guessSlovakMunicipalWebsite(municipalityName);
+        }
+
+        if (websiteUrl) {
+          const check = validatePublicTargetUrl(websiteUrl);
+          if (check.valid) {
+            const crawl = await crawlMunicipalWebsite(check.normalizedUrl, {
+              maxPages: 6,
+              maxDocs: 0,
+              focusMode: "contacts",
+            });
+            if (crawl.reachable && crawl.pages.length > 0) {
+              websiteUrl = crawl.rootUrl || websiteUrl;
+              const ranked = extractRankedMunicipalEmails(
+                crawl.pages,
+                websiteUrl,
+                excludeEmails,
+                reoonCacheMap
+              );
+              if (ranked.length > 0) {
+                let phone = "";
+                for (const pg of crawl.pages) {
+                  const tm = pg.text.match(/(\+421|0)\s*\d{2,3}[\s/-]?\d{3}[\s/-]?\d{3}/);
+                  if (tm) {
+                    phone = tm[0].trim();
+                    break;
+                  }
+                }
+                found = {
+                  email: ranked[0].email,
+                  emailType: ranked[0].emailType,
+                  websiteUrl,
+                  phone,
+                  source: "web",
+                };
+              }
+            }
+          }
+        }
+
+        if (!found) {
+          const dirHit = await fetchEObceDirectoryContact(
+            municipalityName,
+            excludeEmails,
+            reoonCacheMap
+          );
+          if (dirHit) {
+            found = {
+              email: dirHit.email,
+              emailType: dirHit.emailType,
+              websiteUrl: dirHit.websiteUrl || websiteUrl,
+              phone: "",
+              source: "e-obce.sk",
+            };
+          }
+        }
+
+        if (
+          !found &&
+          item.kind === "MISSING" &&
+          item.catalogItem.excelEmail &&
+          isValidEmail(item.catalogItem.excelEmail) &&
+          !excludeEmails.has(item.catalogItem.excelEmail) &&
+          !isBlockedFunctionalRecipient(item.catalogItem.excelEmail).blocked
+        ) {
+          const em = item.catalogItem.excelEmail.toLowerCase();
+          const cached = reoonCacheMap[em];
+          if (!cached || !isReoonHardRejectedStatus(cached.status)) {
+            found = {
+              email: em,
+              emailType: /^(starosta|starostka|primator|primatorka)/i.test(em)
+                ? "starosta"
+                : "urad",
+              websiteUrl,
+              phone: "",
+              source: "excel",
+            };
+          }
+        }
+      } catch {
+        found = null;
+      }
+
+      outcomes[idx] = { item, found };
+    }
+  };
+
+  await Promise.all(Array.from({ length: CONCURRENCY }, () => worker()));
+
+  const existingByEmail = new Map<string, MunicipalContact>();
+  for (const c of state.contacts) {
+    existingByEmail.set(c.email.toLowerCase(), c);
+  }
+
+  let addedNewCount = 0;
+  let repairedBrokenCount = 0;
+  let mayorEmailsFound = 0;
+  let officeEmailsFound = 0;
+  let notFoundInBatch = 0;
+  const sampleFinds: Array<{
+    municipalityName: string;
+    email: string;
+    emailType: "starosta" | "urad";
+    action: "ADDED" | "REPAIRED";
+  }> = [];
+  const nowIso = new Date().toISOString();
+
+  for (const outcome of outcomes) {
+    if (!outcome) continue;
+    const { item, found } = outcome;
+
+    if (!found) {
+      state.harvestAttemptedAt![item.normKey] = nowIso;
+      notFoundInBatch++;
+      continue;
+    }
+
+    const cached = reoonCacheMap[found.email];
+
+    if (item.kind === "REPAIR") {
+      const target = state.contacts.find((c) => c.id === item.contact.id);
+      if (!target) {
+        state.harvestAttemptedAt![item.normKey] = nowIso;
+        notFoundInBatch++;
+        continue;
+      }
+
+      const duplicate = existingByEmail.get(found.email);
+      if (duplicate && duplicate.id !== target.id) {
+        state.harvestAttemptedAt![item.normKey] = nowIso;
+        notFoundInBatch++;
+        continue;
+      }
+
+      const oldEmail = target.email;
+      existingByEmail.delete(oldEmail.toLowerCase());
+      target.email = found.email;
+      if (found.websiteUrl) target.websiteUrl = found.websiteUrl;
+      if (found.phone && !target.phone) target.phone = found.phone;
+      target.unsubscribed = false;
+      target.bounced = false;
+      target.bouncedAt = null;
+      target.bounceReason = undefined;
+      target.reoonStatus = cached?.status || "pending";
+      target.reoonSafeToSend = cached?.isSafeToSend;
+      target.reoonCheckedAt = cached?.checkedAt || null;
+      target.emailType = found.emailType;
+      const note = `🔄 Opravený kontakt (${oldEmail} -> ${found.email}, zdroj: ${found.source})`;
+      if (!target.notes.includes(note)) {
+        target.notes = target.notes ? `${target.notes} | ${note}` : note;
+      }
+      existingByEmail.set(found.email, target);
+      delete state.harvestAttemptedAt![item.normKey];
+      repairedBrokenCount++;
+      if (found.emailType === "starosta") mayorEmailsFound++;
+      else officeEmailsFound++;
+      sampleFinds.push({
+        municipalityName: target.municipalityName,
+        email: found.email,
+        emailType: found.emailType,
+        action: "REPAIRED",
+      });
+    } else {
+      const duplicate = existingByEmail.get(found.email);
+      if (duplicate && !duplicate.bounced) {
+        state.harvestAttemptedAt![item.normKey] = nowIso;
+        notFoundInBatch++;
+        continue;
+      }
+
+      const name = item.catalogItem.municipalityName;
+      const newContact: MunicipalContact = {
+        id: crypto.randomUUID(),
+        municipalityName: name,
+        email: found.email,
+        salutation: /^mesto\b/i.test(name) || /prim[aá]tor/i.test(found.email)
+          ? "Vážený pán primátor / pani primátorka"
+          : "Vážený pán starosta / pani starostka",
+        websiteUrl: found.websiteUrl || item.catalogItem.websiteUrl || "",
+        phone: found.phone,
+        notes: `${
+          found.emailType === "starosta" ? "Priamy e-mail starostu/primátora" : "Všeobecný e-mail úradu"
+        } (Auto-Doťažovač SR, zdroj: ${found.source})`,
+        unsubscribed: false,
+        reoonStatus: cached?.status || "pending",
+        reoonSafeToSend: cached?.isSafeToSend,
+        reoonCheckedAt: cached?.checkedAt || null,
+        emailType: found.emailType,
+        createdAt: nowIso,
+      };
+      state.contacts.unshift(newContact);
+      existingByEmail.set(found.email, newContact);
+      delete state.harvestAttemptedAt![item.normKey];
+      addedNewCount++;
+      if (found.emailType === "starosta") mayorEmailsFound++;
+      else officeEmailsFound++;
+      sampleFinds.push({
+        municipalityName: name,
+        email: found.email,
+        emailType: found.emailType,
+        action: "ADDED",
+      });
+    }
+  }
+
+  await saveOutreachState(state);
+  const updatedCoverage = computeCatalogCoverage(state);
+
+  return {
+    ok: true,
+    processedInBatch: batchItems.length,
+    addedNewCount,
+    repairedBrokenCount,
+    mayorEmailsFound,
+    officeEmailsFound,
+    notFoundInBatch,
+    remainingQueueCount: updatedCoverage.stats.remainingHarvestQueue,
+    sampleFinds,
+    state: toSafeClientState(state),
+  };
+}
+
+function applyReoonEntriesToState(
+  state: FestivoOutreachState,
+  entriesByEmail: Map<string, ReoonCachedEntry>
+): {
+  approvedCount: number;
+  catchAllCount: number;
+  rejectedCount: number;
+  unknownCount: number;
+} {
+  let approvedCount = 0;
+  let catchAllCount = 0;
+  let rejectedCount = 0;
+  let unknownCount = 0;
+
+  for (const c of state.contacts) {
+    const em = String(c.email || "").trim().toLowerCase();
+    const entry = entriesByEmail.get(em);
+    if (!entry) continue;
+
+    c.reoonStatus = entry.status;
+    c.reoonSafeToSend = entry.isSafeToSend;
+    c.reoonCheckedAt = entry.checkedAt;
+
+    if (isReoonStrictApprovedStatus(entry.status)) {
+      approvedCount++;
+    } else if (isReoonHardRejectedStatus(entry.status)) {
+      c.unsubscribed = true;
+      c.bounced = true;
+      c.bouncedAt = c.bouncedAt || entry.checkedAt;
+      const reason = `Reoon zamietol: ${entry.status}`;
+      c.bounceReason = reason;
+      if (!c.notes.includes(reason)) {
+        c.notes = c.notes ? `${c.notes} | ${reason}` : reason;
+      }
+      rejectedCount++;
+    } else if (entry.status === "catch_all") {
+      catchAllCount++;
+    } else {
+      unknownCount++;
+    }
+  }
+
+  return { approvedCount, catchAllCount, rejectedCount, unknownCount };
+}
+
+async function finalizeFestivoBulkReoonTask(
+  state: FestivoOutreachState,
+  reoonKey: string,
+  taskId: string,
+  entries: ReoonCachedEntry[],
+  savedTask: ActiveFestivoReoonBulkTask | null
+): Promise<{
+  ok: true;
+  mode: "COMPLETED";
+  taskId: string;
+  approvedCount: number;
+  catchAllCount: number;
+  rejectedCount: number;
+  unknownCount: number;
+  cacheHits: number;
+  apiCallsMade: number;
+  quotaExceeded: boolean;
+  reoonBalance: ReoonBalanceInfo;
+  state: SafeOutreachStateForClient;
+}> {
+  const entriesByEmail = new Map<string, ReoonCachedEntry>();
+  const finalEntries = [...entries];
+  const nowIso = new Date().toISOString();
+
+  for (const e of entries) {
+    entriesByEmail.set(e.email.toLowerCase(), e);
+  }
+
+  if (savedTask && savedTask.taskId === taskId && entriesByEmail.size > 0) {
+    for (const submittedEmail of savedTask.submittedEmails) {
+      const em = String(submittedEmail || "").trim().toLowerCase();
+      if (!em || entriesByEmail.has(em)) continue;
+      const inv: ReoonCachedEntry = {
+        email: em,
+        status: "invalid",
+        isSafeToSend: false,
+        isRoleAccount: false,
+        isDeliverable: false,
+        checkedAt: nowIso,
+      };
+      entriesByEmail.set(em, inv);
+      finalEntries.push(inv);
+    }
+  }
+
+  await saveReoonCacheEntries(finalEntries);
+  const counts = applyReoonEntriesToState(state, entriesByEmail);
+  await clearActiveReoonBulkTask();
+  await saveOutreachState(state);
+
+  const balance = await checkReoonBalance(reoonKey);
+
+  return {
+    ok: true,
+    mode: "COMPLETED",
+    taskId,
+    approvedCount: counts.approvedCount,
+    catchAllCount: counts.catchAllCount,
+    rejectedCount: counts.rejectedCount,
+    unknownCount: counts.unknownCount,
+    cacheHits: savedTask?.cacheAppliedCount || 0,
+    apiCallsMade: entries.length,
+    quotaExceeded: Boolean(savedTask?.cappedByQuota) || balance.exhausted,
+    reoonBalance: balance,
+    state: toSafeClientState(state),
+  };
+}
+
+export async function startFestivoBulkReoonVerification() {
+  const state = await loadOutreachState();
+  const reoonKey = getEffectiveReoonApiKey(state);
+  if (!reoonKey) {
+    return {
+      ok: false as const,
+      error:
+        "Najprv vlož a ulož Reoon API kľúč v sekcii Reoon Email Verifier (alebo nastav REOON_API_KEY na Verceli).",
+    };
+  }
+
+  const existingTask = await readActiveReoonBulkTask();
+  if (existingTask) {
+    const st = await getReoonBulkTaskStatus(existingTask.taskId, reoonKey);
+    if (st.ok && st.taskStatus !== "completed") {
+      return {
+        ok: true as const,
+        mode: "BULK_RUNNING" as const,
+        taskId: existingTask.taskId,
+        taskStatus: st.taskStatus,
+        countTotal: st.countTotal || existingTask.submittedCount,
+        countChecked: st.countChecked,
+        progressPercentage: st.progressPercentage,
+        cacheHits: existingTask.cacheAppliedCount,
+      };
+    }
+    if (st.ok && st.taskStatus === "completed") {
+      return finalizeFestivoBulkReoonTask(
+        state,
+        reoonKey,
+        existingTask.taskId,
+        st.entries,
+        existingTask
+      );
+    }
+    await clearActiveReoonBulkTask();
+  }
+
+  const pendingContacts = state.contacts.filter(
+    (c) =>
+      !c.bounced &&
+      !(c.unsubscribed && !c.bounced) &&
+      isValidEmail(c.email) &&
+      (!c.reoonStatus || c.reoonStatus === "pending")
+  );
+
+  const cacheMap = await loadReoonCacheMap();
+  const cachedEntriesToApply = new Map<string, ReoonCachedEntry>();
+  const uncachedEmailSet = new Set<string>();
+
+  for (const c of pendingContacts) {
+    const em = c.email.trim().toLowerCase();
+    const cached = cacheMap[em];
+    if (cached && cached.status) {
+      cachedEntriesToApply.set(em, cached);
+    } else {
+      uncachedEmailSet.add(em);
+    }
+  }
+
+  let cacheCounts = { approvedCount: 0, catchAllCount: 0, rejectedCount: 0, unknownCount: 0 };
+  if (cachedEntriesToApply.size > 0) {
+    cacheCounts = applyReoonEntriesToState(state, cachedEntriesToApply);
+  }
+
+  const uncachedEmails = Array.from(uncachedEmailSet);
+  const balance = await checkReoonBalance(reoonKey);
+
+  if (
+    uncachedEmails.length === 0 ||
+    !balance.configured ||
+    balance.exhausted ||
+    balance.totalRemaining <= 0
+  ) {
+    if (cachedEntriesToApply.size > 0) {
+      await saveOutreachState(state);
+    }
+    return {
+      ok: true as const,
+      mode: "COMPLETED" as const,
+      approvedCount: cacheCounts.approvedCount,
+      catchAllCount: cacheCounts.catchAllCount,
+      rejectedCount: cacheCounts.rejectedCount,
+      unknownCount: cacheCounts.unknownCount,
+      cacheHits: cachedEntriesToApply.size,
+      apiCallsMade: 0,
+      quotaExceeded: uncachedEmails.length > 0,
+      reoonBalance: uncachedEmails.length > 0 ? { ...balance, exhausted: true } : balance,
+      state: toSafeClientState(state),
+    };
+  }
+
+  const toSubmit = uncachedEmails.slice(0, balance.totalRemaining);
+  const cappedByQuota = uncachedEmails.length > toSubmit.length;
+
+  if (toSubmit.length < 15) {
+    const fetchedEntries: ReoonCachedEntry[] = [];
+    const fetchedByEmail = new Map<string, ReoonCachedEntry>();
+    let idx = 0;
+    const worker = async () => {
+      while (true) {
+        const myIdx = idx++;
+        if (myIdx >= toSubmit.length) return;
+        const res = await verifySingleEmailWithReoon(toSubmit[myIdx], reoonKey, cacheMap);
+        if (res.ok) {
+          fetchedEntries.push(res.entry);
+          fetchedByEmail.set(res.entry.email.toLowerCase(), res.entry);
+        }
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(8, toSubmit.length) }, () => worker()));
+    await saveReoonCacheEntries(fetchedEntries);
+    const singleCounts = applyReoonEntriesToState(state, fetchedByEmail);
+    await saveOutreachState(state);
+    const newBalance = await checkReoonBalance(reoonKey);
+    return {
+      ok: true as const,
+      mode: "COMPLETED" as const,
+      approvedCount: cacheCounts.approvedCount + singleCounts.approvedCount,
+      catchAllCount: cacheCounts.catchAllCount + singleCounts.catchAllCount,
+      rejectedCount: cacheCounts.rejectedCount + singleCounts.rejectedCount,
+      unknownCount: cacheCounts.unknownCount + singleCounts.unknownCount,
+      cacheHits: cachedEntriesToApply.size,
+      apiCallsMade: fetchedEntries.length,
+      quotaExceeded: cappedByQuota || newBalance.exhausted,
+      reoonBalance: newBalance,
+      state: toSafeClientState(state),
+    };
+  }
+
+  const bulk = await createReoonBulkTask(toSubmit, reoonKey, "Festivo Obce SR");
+  if (!bulk.ok) {
+    if (cachedEntriesToApply.size > 0) {
+      await saveOutreachState(state);
+    }
+    return {
+      ok: false as const,
+      error: `Reoon Bulk API chyba: ${bulk.error}`,
+      quotaExceeded: bulk.quotaExceeded,
+    };
+  }
+
+  await writeActiveReoonBulkTask({
+    taskId: bulk.taskId,
+    submittedCount: toSubmit.length,
+    submittedEmails: toSubmit,
+    cacheAppliedCount: cachedEntriesToApply.size,
+    cappedByQuota,
+    createdAt: new Date().toISOString(),
+  });
+
+  if (cachedEntriesToApply.size > 0) {
+    await saveOutreachState(state);
+  }
+
+  return {
+    ok: true as const,
+    mode: "BULK_RUNNING" as const,
+    taskId: bulk.taskId,
+    taskStatus: "waiting" as const,
+    countTotal: bulk.countProcessing || toSubmit.length,
+    countChecked: 0,
+    progressPercentage: 0,
+    cacheHits: cachedEntriesToApply.size,
+    reoonBalance: balance,
+  };
+}
+
+export async function pollFestivoBulkReoonVerification(taskId: string) {
+  const cleanTaskId = String(taskId || "").trim();
+  if (!cleanTaskId) {
+    return { ok: false as const, error: "Chýba taskId." };
+  }
+
+  const state = await loadOutreachState();
+  const reoonKey = getEffectiveReoonApiKey(state);
+  if (!reoonKey) {
+    return { ok: false as const, error: "REOON_API_KEY nie je nastavený." };
+  }
+
+  const st = await getReoonBulkTaskStatus(cleanTaskId, reoonKey);
+  if (!st.ok) {
+    return { ok: false as const, error: `Chyba kontroly Reoon úlohy: ${st.error}` };
+  }
+
+  if (st.taskStatus !== "completed") {
+    return {
+      ok: true as const,
+      mode: "BULK_RUNNING" as const,
+      taskId: cleanTaskId,
+      taskStatus: st.taskStatus,
+      countTotal: st.countTotal,
+      countChecked: st.countChecked,
+      progressPercentage: st.progressPercentage,
+    };
+  }
+
+  const savedTask = await readActiveReoonBulkTask();
+  return finalizeFestivoBulkReoonTask(state, reoonKey, cleanTaskId, st.entries, savedTask);
 }
 
 export async function runCampaignSendBatch(options: {
@@ -1496,7 +2775,9 @@ export async function runCampaignSendBatch(options: {
   const rawEligibleContacts = state.contacts.filter(
     (c) =>
       !c.unsubscribed &&
+      !c.bounced &&
       isValidEmail(c.email) &&
+      isReoonStatusAllowedForSending(c.reoonStatus, Boolean(state.settings.reoonAllowCatchAll)) &&
       !alreadySentInThisCampaign.has(c.email.toLowerCase()) &&
       isPartnerMunicipalityBlocked(c, state.settings) === null
   );
@@ -1626,6 +2907,44 @@ export async function runCampaignSendBatch(options: {
         continue;
       }
 
+      // 3B. Pre-send Reoon Email Verifier štít (ak je kľúč nastavený a kontakt ešte nie je overený)
+      const reoonKey = getEffectiveReoonApiKey(state);
+      if (
+        reoonKey &&
+        state.settings.reoonPreSendGuard !== false &&
+        (!contact.reoonStatus || contact.reoonStatus === "pending")
+      ) {
+        const rRes = await verifySingleEmailWithReoon(contact.email, reoonKey);
+        if (rRes.ok) {
+          contact.reoonStatus = rRes.entry.status;
+          contact.reoonSafeToSend = rRes.entry.isSafeToSend;
+          contact.reoonCheckedAt = rRes.entry.checkedAt;
+
+          if (isReoonHardRejectedStatus(rRes.entry.status)) {
+            const reason = `Reoon Pre-Send blokácia (${rRes.entry.status})`;
+            contact.unsubscribed = true;
+            contact.bounced = true;
+            contact.bouncedAt = rRes.entry.checkedAt;
+            contact.bounceReason = reason;
+            if (!contact.notes.includes(reason)) {
+              contact.notes = contact.notes ? `${contact.notes} | ${reason}` : reason;
+            }
+            preSendSkipped++;
+            continue;
+          }
+
+          if (
+            !isReoonStatusAllowedForSending(
+              rRes.entry.status,
+              Boolean(state.settings.reoonAllowCatchAll)
+            )
+          ) {
+            preSendSkipped++;
+            continue;
+          }
+        }
+      }
+
       const rawResolvedSubject = resolveMunicipalSpintax(campaign.subjectSpintax, {
         obec: contact.municipalityName,
         oslovenie: contact.salutation,
@@ -1710,6 +3029,8 @@ export async function runCampaignSendBatch(options: {
   const remainingAfter = state.contacts.filter(
     (c) =>
       !c.unsubscribed &&
+      !c.bounced &&
+      isReoonStatusAllowedForSending(c.reoonStatus, Boolean(state.settings.reoonAllowCatchAll)) &&
       !alreadySentInThisCampaign.has(c.email.toLowerCase()) &&
       isPartnerMunicipalityBlocked(c, state.settings) === null
   ).length;

@@ -40,6 +40,20 @@ export interface MunicipalCrawlResult {
 
 export function decodeHtmlEntities(str: string): string {
   return str
+    .replace(/&#(\d+);/g, (_, n: string) => {
+      const code = Number(n);
+      return Number.isFinite(code) && code > 0 && code < 0x10ffff
+        ? String.fromCharCode(code)
+        : " ";
+    })
+    .replace(/&#x([0-9a-f]+);/gi, (_, h: string) => {
+      const code = parseInt(h, 16);
+      return Number.isFinite(code) && code > 0 && code < 0x10ffff
+        ? String.fromCharCode(code)
+        : " ";
+    })
+    .replace(/&commat;/gi, "@")
+    .replace(/&period;/gi, ".")
     .replace(/&amp;/gi, "&")
     .replace(/&quot;/gi, '"')
     .replace(/&#039;/gi, "'")

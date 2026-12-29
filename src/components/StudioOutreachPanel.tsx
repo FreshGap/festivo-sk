@@ -1,11 +1,98 @@
 "use client";
 
-import React, { useState, useEffect, useCallback } from "react";
+import React, { useState, useEffect, useCallback, useRef } from "react";
 import type {
   SafeOutreachStateForClient,
   OutreachCampaign,
 } from "@/lib/festivoOutreach";
 import { getMunicipalitySizeInfo } from "@/lib/municipalPopulation";
+
+interface ClientReoonBalance {
+  configured: boolean;
+  remainingDaily: number;
+  remainingInstant: number;
+  totalRemaining: number;
+  exhausted: boolean;
+  error?: string;
+}
+
+const REOON_HARD_REJECT_SET = new Set([
+  "invalid",
+  "disabled",
+  "disposable",
+  "spamtrap",
+  "inbox_full",
+]);
+
+function isReoonAllowedClient(
+  contact: { reoonStatus?: string; bounced?: boolean },
+  settings: { reoonAllowCatchAll?: boolean }
+): boolean {
+  if (contact.bounced) return false;
+  const st = String(contact.reoonStatus || "").trim().toLowerCase();
+  if (!st || st === "pending") return true;
+  if (st === "safe" || st === "role_account") return true;
+  if (st === "catch_all") return Boolean(settings.reoonAllowCatchAll);
+  return false;
+}
+
+function renderReoonBadge(status?: string, emailType?: "starosta" | "urad") {
+  const st = String(status || "pending").trim().toLowerCase();
+  const typeBadge =
+    emailType === "starosta" ? (
+      <span className="px-1.5 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 text-[10px] font-semibold">
+        ⭐ Starosta
+      </span>
+    ) : emailType === "urad" ? (
+      <span className="px-1.5 py-0.5 rounded bg-sky-500/15 border border-sky-500/30 text-sky-300 text-[10px] font-semibold">
+        🏛️ Úrad
+      </span>
+    ) : null;
+
+  let reoonPill = (
+    <span className="px-1.5 py-0.5 rounded bg-slate-800 border border-slate-700 text-slate-300 text-[10px] font-semibold">
+      ⏳ neoverené
+    </span>
+  );
+  if (st === "safe") {
+    reoonPill = (
+      <span className="px-1.5 py-0.5 rounded bg-emerald-500/20 border border-emerald-500/40 text-emerald-300 text-[10px] font-bold">
+        ✅ safe
+      </span>
+    );
+  } else if (st === "role_account") {
+    reoonPill = (
+      <span className="px-1.5 py-0.5 rounded bg-teal-500/20 border border-teal-500/40 text-teal-300 text-[10px] font-bold">
+        🏛️ role
+      </span>
+    );
+  } else if (st === "catch_all") {
+    reoonPill = (
+      <span className="px-1.5 py-0.5 rounded bg-amber-500/20 border border-amber-500/40 text-amber-200 text-[10px] font-bold">
+        🟡 catch-all
+      </span>
+    );
+  } else if (REOON_HARD_REJECT_SET.has(st)) {
+    reoonPill = (
+      <span className="px-1.5 py-0.5 rounded bg-rose-500/25 border border-rose-500/40 text-rose-200 text-[10px] font-bold">
+        🚫 {st}
+      </span>
+    );
+  } else if (st === "unknown") {
+    reoonPill = (
+      <span className="px-1.5 py-0.5 rounded bg-orange-500/20 border border-orange-500/40 text-orange-200 text-[10px] font-bold">
+        ❓ unknown
+      </span>
+    );
+  }
+
+  return (
+    <>
+      {reoonPill}
+      {typeBadge}
+    </>
+  );
+}
 
 function previewSpintaxClient(
   template: string,
@@ -90,8 +177,44 @@ export default function StudioOutreachPanel() {
   const [mbPass, setMbPass] = useState("");
   const [testRecipient, setTestRecipient] = useState("");
 
+  // Reoon Email Verifier & Bulk Verification State
+  const [reoonBalance, setReoonBalance] = useState<ClientReoonBalance | null>(null);
+  const [showReoonConfig, setShowReoonConfig] = useState(false);
+  const [reoonKeyInput, setReoonKeyInput] = useState("");
+  const [reoonProgress, setReoonProgress] = useState<{
+    phase: "starting" | "waiting" | "running" | "finalizing";
+    taskId?: string;
+    countTotal: number;
+    countChecked: number;
+    progressPercentage: number;
+    cacheHits: number;
+  } | null>(null);
+  const reoonAbortRef = useRef(false);
+  const reoonRunningRef = useRef(false);
+  const resumeReoonFnRef = useRef<
+    ((resumeTask?: { taskId: string; submittedCount?: number }) => void) | null
+  >(null);
+
+  // Automated Missing Municipalities Harvester State
+  const [harvestBatchProgress, setHarvestBatchProgress] = useState<{
+    running: boolean;
+    processed: number;
+    addedNew: number;
+    repairedBroken: number;
+    mayorEmails: number;
+    officeEmails: number;
+    remaining: number;
+    recentFinds: Array<{
+      municipalityName: string;
+      email: string;
+      emailType: "starosta" | "urad";
+      action: "ADDED" | "REPAIRED";
+    }>;
+  } | null>(null);
+  const harvestAbortRef = useRef(false);
+
   // Contacts Import & Harvester
-  const [contactToolTab, setContactToolTab] = useState<"harvest" | "csv" | "manual">("harvest");
+  const [contactToolTab, setContactToolTab] = useState<"auto" | "harvest" | "csv" | "manual">("auto");
   const [harvestUrlsText, setHarvestUrlsText] = useState("");
   const [harvestResults, setHarvestResults] = useState<
     Array<{
@@ -158,16 +281,29 @@ export default function StudioOutreachPanel() {
 
   const loadState = useCallback(async () => {
     setLoading(true);
+    let pendingReoonTask: { taskId: string; submittedCount?: number } | null = null;
     try {
       const res = await fetch("/api/outreach");
       const json = await res.json();
       if (res.ok && json.state) {
         syncFromServerState(json.state);
+        if (json.reoonBalance) {
+          setReoonBalance(json.reoonBalance);
+        }
+        if (!json.state.settings?.hasReoonApiKey) {
+          setShowReoonConfig(true);
+        }
+        if (json.activeReoonBulkTask?.taskId) {
+          pendingReoonTask = json.activeReoonBulkTask;
+        }
       }
     } catch {
       setNotice({ type: "err", text: "Nepodarilo sa načítať dáta kampaní." });
     } finally {
       setLoading(false);
+      if (pendingReoonTask && !reoonRunningRef.current) {
+        resumeReoonFnRef.current?.(pendingReoonTask);
+      }
     }
   }, [syncFromServerState]);
 
@@ -238,6 +374,9 @@ export default function StudioOutreachPanel() {
       if (json.state) {
         syncFromServerState(json.state, keepCampId ?? selectedCampaignId);
       }
+      if (json.reoonBalance) {
+        setReoonBalance(json.reoonBalance);
+      }
       if (!res.ok || json.ok === false) {
         setNotice({
           type: "err",
@@ -305,6 +444,305 @@ export default function StudioOutreachPanel() {
     }
   };
 
+  const handleStartBulkReoon = async (resumeTask?: {
+    taskId: string;
+    submittedCount?: number;
+  }) => {
+    if (reoonRunningRef.current) return;
+    if (!resumeTask && busy !== null) return;
+
+    reoonRunningRef.current = true;
+    reoonAbortRef.current = false;
+    setBusy("REOON_BULK");
+    if (!resumeTask) setNotice(null);
+
+    const postJsonSafe = async (payload: Record<string, unknown>) => {
+      const res = await fetch("/api/outreach", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      const text = await res.text();
+      let json: Record<string, unknown> = {};
+      try {
+        json = text ? (JSON.parse(text) as Record<string, unknown>) : {};
+      } catch {
+        json = {
+          ok: false,
+          error: `Neočakávaná odpoveď servera (HTTP ${res.status}): ${text.slice(0, 120)}`,
+        };
+      }
+      return { res, json };
+    };
+
+    const applyCompleted = (json: Record<string, unknown>) => {
+      if (json.state) {
+        syncFromServerState(json.state as SafeOutreachStateForClient, selectedCampaignId);
+      }
+      if (json.reoonBalance) {
+        setReoonBalance(json.reoonBalance as ClientReoonBalance);
+      }
+      const approved = Number(json.approvedCount || 0);
+      const catchAll = Number(json.catchAllCount || 0);
+      const rejected = Number(json.rejectedCount || 0);
+      const unknown = Number(json.unknownCount || 0);
+      const cacheHits = Number(json.cacheHits || 0);
+      const apiCalls = Number(json.apiCallsMade || 0);
+      const quotaExceeded = Boolean(json.quotaExceeded);
+
+      setNotice({
+        type: quotaExceeded ? "err" : "ok",
+        text: `${
+          quotaExceeded
+            ? "⚠️ Reoon Bulk dobehol s vyčerpaným kreditom: "
+            : "✅ Reoon Bulk overenie dokončené! "
+        }Schválené Safe/Role: ${approved} • Catch-All: ${catchAll} • Zamietnuté/vyradené: ${rejected} • Unknown: ${unknown} • Z cache zadarmo: ${cacheHits} • API overení: ${apiCalls}.`,
+      });
+    };
+
+    setReoonProgress({
+      phase: resumeTask ? "running" : "starting",
+      taskId: resumeTask?.taskId,
+      countTotal: Number(resumeTask?.submittedCount || 0),
+      countChecked: 0,
+      progressPercentage: 0,
+      cacheHits: 0,
+    });
+
+    try {
+      let activeTaskId = resumeTask?.taskId || "";
+      let cacheHits = 0;
+
+      if (!activeTaskId) {
+        const { res, json } = await postJsonSafe({ action: "START_BULK_REOON" });
+        if (!res.ok || json.ok === false) {
+          setNotice({
+            type: "err",
+            text: String(json.error || "Nepodarilo sa spustiť Reoon Bulk overenie."),
+          });
+          return;
+        }
+        if (json.reoonBalance) {
+          setReoonBalance(json.reoonBalance as ClientReoonBalance);
+        }
+        if (json.mode === "COMPLETED") {
+          applyCompleted(json);
+          return;
+        }
+        activeTaskId = String(json.taskId || "");
+        cacheHits = Number(json.cacheHits || 0);
+        if (!activeTaskId) {
+          setNotice({ type: "err", text: "Reoon nevrátil taskId pre hromadnú úlohu." });
+          return;
+        }
+        setReoonProgress({
+          phase: json.taskStatus === "waiting" ? "waiting" : "running",
+          taskId: activeTaskId,
+          countTotal: Number(json.countTotal || 0),
+          countChecked: Number(json.countChecked || 0),
+          progressPercentage: Number(json.progressPercentage || 0),
+          cacheHits,
+        });
+      }
+
+      let consecutiveErrors = 0;
+      while (!reoonAbortRef.current) {
+        await new Promise((r) => setTimeout(r, 3000));
+        if (reoonAbortRef.current) break;
+
+        let pollRes: Response;
+        let pollJson: Record<string, unknown>;
+        try {
+          const out = await postJsonSafe({
+            action: "POLL_BULK_REOON",
+            taskId: activeTaskId,
+          });
+          pollRes = out.res;
+          pollJson = out.json;
+        } catch (err: unknown) {
+          consecutiveErrors++;
+          if (consecutiveErrors >= 3) {
+            setNotice({
+              type: "err",
+              text: `Strata spojenia pri kontrole Reoon úlohy #${activeTaskId}: ${
+                err instanceof Error ? err.message : "Network error"
+              }. Úloha beží ďalej – obnov stránku pre znovupripojenie.`,
+            });
+            break;
+          }
+          continue;
+        }
+
+        if (!pollRes.ok || pollJson.ok === false) {
+          consecutiveErrors++;
+          if (consecutiveErrors >= 3) {
+            setNotice({
+              type: "err",
+              text: String(pollJson.error || `Chyba pri kontrole úlohy #${activeTaskId}.`),
+            });
+            break;
+          }
+          continue;
+        }
+        consecutiveErrors = 0;
+
+        if (pollJson.mode === "BULK_RUNNING") {
+          setReoonProgress({
+            phase: pollJson.taskStatus === "waiting" ? "waiting" : "running",
+            taskId: activeTaskId,
+            countTotal: Number(pollJson.countTotal || resumeTask?.submittedCount || 0),
+            countChecked: Number(pollJson.countChecked || 0),
+            progressPercentage: Number(pollJson.progressPercentage || 0),
+            cacheHits,
+          });
+          continue;
+        }
+
+        if (pollJson.mode === "COMPLETED") {
+          setReoonProgress((prev) =>
+            prev ? { ...prev, phase: "finalizing", progressPercentage: 100 } : null
+          );
+          applyCompleted(pollJson);
+          break;
+        }
+      }
+
+      if (reoonAbortRef.current) {
+        setNotice({
+          type: "ok",
+          text: `⏸️ Sledovanie skryté – Reoon úloha #${activeTaskId} dobieha na serveroch Reoon. Pri obnovení stránky sa automaticky pripojí a uloží výsledky.`,
+        });
+      }
+    } catch (e: unknown) {
+      setNotice({
+        type: "err",
+        text: e instanceof Error ? e.message : "Chyba pri Reoon Bulk overení.",
+      });
+    } finally {
+      reoonRunningRef.current = false;
+      setReoonProgress(null);
+      setBusy(null);
+    }
+  };
+
+  resumeReoonFnRef.current = (t) => {
+    void handleStartBulkReoon(t);
+  };
+
+  const handleRunMissingHarvestLoop = async (resetAttempted = false) => {
+    if (busy !== null) return;
+    setBusy("HARVEST_LOOP");
+    setNotice(null);
+    harvestAbortRef.current = false;
+
+    let totalProcessed = 0;
+    let totalAdded = 0;
+    let totalRepaired = 0;
+    let totalMayor = 0;
+    let totalOffice = 0;
+    let remaining = data?.catalogStats.remainingHarvestQueue || 0;
+    const recentFinds: Array<{
+      municipalityName: string;
+      email: string;
+      emailType: "starosta" | "urad";
+      action: "ADDED" | "REPAIRED";
+    }> = [];
+
+    setHarvestBatchProgress({
+      running: true,
+      processed: 0,
+      addedNew: 0,
+      repairedBroken: 0,
+      mayorEmails: 0,
+      officeEmails: 0,
+      remaining,
+      recentFinds: [],
+    });
+
+    try {
+      let firstCall = true;
+      while (!harvestAbortRef.current) {
+        const res = await fetch("/api/outreach", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            action: "HARVEST_MISSING_BATCH",
+            batchSize: 18,
+            resetAttempted: firstCall && resetAttempted,
+          }),
+        });
+        firstCall = false;
+
+        const text = await res.text();
+        let json: Record<string, unknown> = {};
+        try {
+          json = text ? (JSON.parse(text) as Record<string, unknown>) : {};
+        } catch {
+          setNotice({
+            type: "err",
+            text: `Chyba pri doťažovaní (HTTP ${res.status}). Skús pokračovať kliknutím znova.`,
+          });
+          break;
+        }
+
+        if (!res.ok || json.ok === false) {
+          setNotice({
+            type: "err",
+            text: String(json.error || "Chyba pri doťažovaní obcí."),
+          });
+          break;
+        }
+
+        if (json.state) {
+          syncFromServerState(json.state as SafeOutreachStateForClient, selectedCampaignId);
+        }
+
+        const processedBatch = Number(json.processedInBatch || 0);
+        totalProcessed += processedBatch;
+        totalAdded += Number(json.addedNewCount || 0);
+        totalRepaired += Number(json.repairedBrokenCount || 0);
+        totalMayor += Number(json.mayorEmailsFound || 0);
+        totalOffice += Number(json.officeEmailsFound || 0);
+        remaining = Number(json.remainingQueueCount || 0);
+
+        if (Array.isArray(json.sampleFinds)) {
+          for (const f of json.sampleFinds) {
+            recentFinds.unshift(f as (typeof recentFinds)[number]);
+          }
+          if (recentFinds.length > 40) recentFinds.length = 40;
+        }
+
+        setHarvestBatchProgress({
+          running: true,
+          processed: totalProcessed,
+          addedNew: totalAdded,
+          repairedBroken: totalRepaired,
+          mayorEmails: totalMayor,
+          officeEmails: totalOffice,
+          remaining,
+          recentFinds: [...recentFinds],
+        });
+
+        if (remaining === 0 || processedBatch === 0) break;
+      }
+
+      setNotice({
+        type: "ok",
+        text: `${
+          harvestAbortRef.current ? "⏸️ Doťažovanie pozastavené: " : "✅ Doťažovanie dokončené! "
+        }Prehľadané: ${totalProcessed} • Nové obce: +${totalAdded} (⭐ Starostovia: ${totalMayor}, 🏛️ Úrady: ${totalOffice}) • 🔄 Opravené zlé kontakty: ${totalRepaired} • Zostáva vo fronte: ${remaining}.`,
+      });
+    } catch (e: unknown) {
+      setNotice({
+        type: "err",
+        text: e instanceof Error ? e.message : "Chyba počas doťažovania obcí.",
+      });
+    } finally {
+      setHarvestBatchProgress((prev) => (prev ? { ...prev, running: false } : null));
+      setBusy(null);
+    }
+  };
+
   const handleCreateNewCampaign = () => {
     const num = (data?.campaigns.length || 0) + 1;
     postAction(
@@ -341,6 +779,8 @@ export default function StudioOutreachPanel() {
   const rawWaitingContactsInCampaign = data.contacts.filter(
     (c) =>
       !c.unsubscribed &&
+      !c.bounced &&
+      isReoonAllowedClient(c, data.settings) &&
       !sentEmailsInCampaignSet.has(c.email.toLowerCase()) &&
       isPartnerBlockedClient(c, data.settings) === null
   );
@@ -674,6 +1114,210 @@ export default function StudioOutreachPanel() {
                 : "✅ Obec Smolenice: POVOLENÉ kontaktovať"}
             </button>
           </div>
+        </div>
+
+        {/* 🛡️ REOON EMAIL VERIFIER ŠTÍT & BULK VERIFICATION */}
+        <div className="p-4 rounded-2xl bg-slate-950 border border-indigo-500/40 space-y-3">
+          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+            <div className="space-y-1">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-xs font-extrabold text-indigo-300">
+                  🛡️ Reoon Email Verifier Štít (Ochrana proti Bounce &amp; Spamu)
+                </span>
+                {reoonBalance ? (
+                  <span
+                    className={`px-2 py-0.5 rounded-full text-[10px] font-extrabold ${
+                      !reoonBalance.configured || reoonBalance.exhausted
+                        ? "bg-rose-500/20 text-rose-200 border border-rose-500/40"
+                        : "bg-emerald-500/20 text-emerald-300 border border-emerald-500/40"
+                    }`}
+                  >
+                    {!reoonBalance.configured
+                      ? "⚠️ API kľúč chýba"
+                      : `${reoonBalance.totalRemaining.toLocaleString("sk-SK")} kreditov`}
+                  </span>
+                ) : (
+                  <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-slate-800 text-slate-300">
+                    {data.settings.hasReoonApiKey ? "🔑 Kľúč uložený" : "⚠️ API kľúč chýba"}
+                  </span>
+                )}
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5 text-[10px] font-bold">
+                <span className="px-2 py-0.5 rounded-md bg-emerald-500/15 border border-emerald-500/30 text-emerald-300">
+                  ✅ Safe + Role: {data.reoonStats.verifiedSafeOrRole}
+                </span>
+                <span className="px-2 py-0.5 rounded-md bg-amber-500/15 border border-amber-500/30 text-amber-200">
+                  🟡 Catch-All: {data.reoonStats.catchAll}
+                </span>
+                <span className="px-2 py-0.5 rounded-md bg-slate-800 border border-slate-700 text-slate-300">
+                  ⏳ Neoverené: {data.reoonStats.pending}
+                </span>
+                <span className="px-2 py-0.5 rounded-md bg-rose-500/15 border border-rose-500/30 text-rose-200">
+                  🚫 Zamietnuté / Bounce: {data.reoonStats.rejected}
+                </span>
+                {data.reoonStats.unknown > 0 && (
+                  <span className="px-2 py-0.5 rounded-md bg-orange-500/15 border border-orange-500/30 text-orange-200">
+                    ❓ Unknown: {data.reoonStats.unknown}
+                  </span>
+                )}
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              <button
+                type="button"
+                disabled={busy !== null || data.reoonStats.pending === 0}
+                onClick={() => handleStartBulkReoon()}
+                className="px-4 py-2 rounded-xl bg-indigo-500 hover:bg-indigo-400 text-white font-extrabold text-xs cursor-pointer disabled:opacity-40"
+              >
+                {busy === "REOON_BULK"
+                  ? "⏳ Prebieha Reoon Bulk..."
+                  : `🛡️ Overiť všetky neoverené cez Reoon Bulk (${data.reoonStats.pending})`}
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowReoonConfig((v) => !v)}
+                className="px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 font-bold text-xs cursor-pointer"
+              >
+                🔑 {data.settings.hasReoonApiKey ? "API kľúč / Kredit" : "Pripojiť Reoon kľúč"}
+              </button>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-4 text-[11px] text-slate-300">
+            <label className="flex items-center gap-1.5 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={data.settings.reoonPreSendGuard !== false}
+                onChange={(e) =>
+                  postAction("SAVE_REOON_GUARD", {
+                    action: "SAVE_REOON_SETTINGS",
+                    reoonPreSendGuard: e.target.checked,
+                  })
+                }
+                className="accent-indigo-400"
+              />
+              <span>Pre-Send Reoon ochrana (overiť neoverený kontakt tesne pred odoslaním)</span>
+            </label>
+            <label className="flex items-center gap-1.5 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={Boolean(data.settings.reoonAllowCatchAll)}
+                onChange={(e) =>
+                  postAction("SAVE_REOON_CATCHALL", {
+                    action: "SAVE_REOON_SETTINGS",
+                    reoonAllowCatchAll: e.target.checked,
+                  })
+                }
+                className="accent-amber-400"
+              />
+              <span>
+                Povoliť odosielanie aj na Catch-All obecné domény ({data.reoonStats.catchAll})
+              </span>
+            </label>
+          </div>
+
+          {showReoonConfig && (
+            <div className="pt-2 border-t border-slate-800 flex flex-wrap items-center gap-2">
+              <input
+                type="password"
+                value={reoonKeyInput}
+                onChange={(e) => setReoonKeyInput(e.target.value)}
+                placeholder={
+                  data.settings.hasReoonApiKey
+                    ? "•••••••• (vlož nový Reoon API kľúč ak ho chceš zmeniť)"
+                    : "Vlož rovnaký REOON_API_KEY ako na FreshGap"
+                }
+                className="flex-1 min-w-[240px] px-3 py-2 rounded-xl bg-slate-900 border border-slate-700 text-xs text-white font-mono"
+              />
+              <button
+                type="button"
+                disabled={busy !== null || !reoonKeyInput.trim()}
+                onClick={async () => {
+                  await postAction("SAVE_REOON_KEY", {
+                    action: "SAVE_REOON_SETTINGS",
+                    reoonApiKey: reoonKeyInput.trim(),
+                  });
+                  setReoonKeyInput("");
+                }}
+                className="px-3.5 py-2 rounded-xl bg-indigo-500 hover:bg-indigo-400 text-white font-extrabold text-xs cursor-pointer disabled:opacity-40"
+              >
+                💾 Uložiť Reoon API kľúč
+              </button>
+              <button
+                type="button"
+                disabled={busy !== null}
+                onClick={() =>
+                  postAction("CHECK_REOON", { action: "CHECK_REOON_BALANCE" })
+                }
+                className="px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 font-bold text-xs cursor-pointer disabled:opacity-40"
+              >
+                🔄 Skontrolovať kredit
+              </button>
+            </div>
+          )}
+
+          {reoonProgress && (
+            <div className="p-3 rounded-xl bg-indigo-950/60 border border-indigo-400/40 space-y-2 text-xs text-indigo-100">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <span className="font-extrabold">
+                    {reoonProgress.phase === "starting"
+                      ? "🚀 Pripravujem hromadnú Reoon Bulk úlohu..."
+                      : reoonProgress.phase === "waiting"
+                      ? `⏳ Úloha #${reoonProgress.taskId} zaradená v Reoon – štartuje paralelné servery...`
+                      : reoonProgress.phase === "finalizing"
+                      ? "💾 Ukladám výsledky do Festivo databázy a cache..."
+                      : `⚡ Reoon Bulk Power Mode overuje kontakty${
+                          reoonProgress.taskId ? ` (#${reoonProgress.taskId})` : ""
+                        }...`}
+                  </span>
+                  <div className="text-[11px] text-indigo-200 mt-0.5">
+                    {reoonProgress.countTotal > 0 && (
+                      <>
+                        Overené:{" "}
+                        <strong>
+                          {reoonProgress.countChecked} / {reoonProgress.countTotal} (
+                          {reoonProgress.progressPercentage.toFixed(1)} %)
+                        </strong>{" "}
+                        •{" "}
+                      </>
+                    )}
+                    Z cache zadarmo (0 kreditov): <strong>{reoonProgress.cacheHits}</strong>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    reoonAbortRef.current = true;
+                  }}
+                  className="px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-[11px] font-bold cursor-pointer"
+                >
+                  ⏹️ Skryť (dobehne na pozadí)
+                </button>
+              </div>
+              <div className="w-full h-2 bg-indigo-900 rounded-full overflow-hidden">
+                <div
+                  className={`h-full bg-indigo-400 transition-all duration-500 ${
+                    reoonProgress.phase === "starting" || reoonProgress.phase === "waiting"
+                      ? "animate-pulse"
+                      : ""
+                  }`}
+                  style={{
+                    width: `${Math.min(
+                      100,
+                      Math.max(
+                        reoonProgress.phase === "starting" || reoonProgress.phase === "waiting"
+                          ? 8
+                          : 2,
+                        reoonProgress.progressPercentage
+                      )
+                    )}%`,
+                  }}
+                />
+              </div>
+            </div>
+          )}
         </div>
 
         {/* NASTAVENIE ZOHO MAIL / SMTP SCHRÁNKY */}
@@ -1128,7 +1772,18 @@ export default function StudioOutreachPanel() {
               <span className="text-xs font-extrabold uppercase tracking-wider text-teal-300">
                 2. Plnenie databázy kontaktov obcí a miest
               </span>
-              <div className="inline-flex rounded-xl bg-slate-950 p-1 border border-slate-800 text-[11px] font-bold">
+              <div className="inline-flex flex-wrap rounded-xl bg-slate-950 p-1 border border-slate-800 text-[11px] font-bold">
+                <button
+                  type="button"
+                  onClick={() => setContactToolTab("auto")}
+                  className={`px-2.5 py-1 rounded-lg cursor-pointer ${
+                    contactToolTab === "auto"
+                      ? "bg-teal-500 text-slate-950"
+                      : "text-slate-400 hover:text-white"
+                  }`}
+                >
+                  🚀 Auto-Doťažovač SR
+                </button>
                 <button
                   type="button"
                   onClick={() => setContactToolTab("harvest")}
@@ -1138,7 +1793,7 @@ export default function StudioOutreachPanel() {
                       : "text-slate-400 hover:text-white"
                   }`}
                 >
-                  🤖 Vyťažiť z URL webov
+                  🤖 Z URL webov
                 </button>
                 <button
                   type="button"
@@ -1149,7 +1804,7 @@ export default function StudioOutreachPanel() {
                       : "text-slate-400 hover:text-white"
                   }`}
                 >
-                  📋 CSV / Excel (.xlsx/.xls) import
+                  📋 CSV / Excel
                 </button>
                 <button
                   type="button"
@@ -1164,6 +1819,128 @@ export default function StudioOutreachPanel() {
                 </button>
               </div>
             </div>
+
+            {contactToolTab === "auto" && (
+              <div className="space-y-3">
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-[11px]">
+                  <div className="p-2.5 rounded-xl bg-slate-950 border border-slate-800">
+                    <span className="text-slate-400 block">Pokrytie SR</span>
+                    <strong className="text-white text-sm">
+                      {data.catalogStats.coveredMunicipalities} /{" "}
+                      {data.catalogStats.totalCatalogMunicipalities}
+                    </strong>
+                  </div>
+                  <div className="p-2.5 rounded-xl bg-slate-950 border border-slate-800">
+                    <span className="text-slate-400 block">Chýbajúce obce</span>
+                    <strong className="text-amber-300 text-sm">
+                      {data.catalogStats.missingMunicipalities}
+                    </strong>
+                  </div>
+                  <div className="p-2.5 rounded-xl bg-slate-950 border border-slate-800">
+                    <span className="text-slate-400 block">Zlé / Bounced</span>
+                    <strong className="text-rose-300 text-sm">
+                      {data.catalogStats.brokenContactsToRepair}
+                    </strong>
+                  </div>
+                  <div className="p-2.5 rounded-xl bg-slate-950 border border-slate-800">
+                    <span className="text-slate-400 block">Vo fronte</span>
+                    <strong className="text-teal-300 text-sm">
+                      {data.catalogStats.remainingHarvestQueue}
+                    </strong>
+                  </div>
+                </div>
+
+                <p className="text-[11px] text-slate-400 leading-relaxed">
+                  Automat prejde oficiálne weby chýbajúcich obcí zo{" "}
+                  <code>zoznam_obci_sr_a_z.xlsx</code> + všetky bounced / Reoonom zamietnuté
+                  kontakty. Dekóduje aj skryté e-maily (Cloudflare, HTML entity, JS reťazce) a pri
+                  neúspechu siahne na <code>e-obce.sk</code>.
+                </p>
+
+                {data.contacts.length < 1000 && (
+                  <button
+                    type="button"
+                    disabled={busy !== null}
+                    onClick={() =>
+                      postAction("IMPORT_PROJECT_XLSX", {
+                        action: "IMPORT_PROJECT_XLSX",
+                      })
+                    }
+                    className="w-full py-2.5 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-extrabold text-xs cursor-pointer disabled:opacity-40"
+                  >
+                    {busy === "IMPORT_PROJECT_XLSX"
+                      ? "⏳ Importujem základný Excel SR..."
+                      : "📥 Krok 1: Naimportovať základný zoznam obcí SR z projektu (1 595 e-mailov)"}
+                  </button>
+                )}
+
+                <div className="flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    disabled={busy !== null || data.catalogStats.remainingHarvestQueue === 0}
+                    onClick={() => handleRunMissingHarvestLoop(false)}
+                    className="flex-1 min-w-[220px] py-2.5 px-4 rounded-xl bg-teal-500 hover:bg-teal-400 text-slate-950 font-extrabold text-xs cursor-pointer disabled:opacity-40"
+                  >
+                    {busy === "HARVEST_LOOP"
+                      ? "⏳ Doťažujem obce a opravujem zlé kontakty..."
+                      : `🚀 Automaticky doťažiť & opraviť kontakty (${data.catalogStats.remainingHarvestQueue})`}
+                  </button>
+
+                  {data.catalogStats.attemptedNoEmailCount > 0 && busy !== "HARVEST_LOOP" && (
+                    <button
+                      type="button"
+                      disabled={busy !== null}
+                      onClick={() => handleRunMissingHarvestLoop(true)}
+                      className="px-3.5 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 font-bold text-xs cursor-pointer disabled:opacity-40"
+                    >
+                      🔄 Znova prehľadať nenájdené ({data.catalogStats.attemptedNoEmailCount})
+                    </button>
+                  )}
+                </div>
+
+                {harvestBatchProgress && (
+                  <div className="p-3 rounded-xl bg-slate-950 border border-teal-500/40 space-y-2 text-[11px]">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="font-bold text-teal-200">
+                        Prehľadané: {harvestBatchProgress.processed} • +
+                        {harvestBatchProgress.addedNew} nových (⭐ {harvestBatchProgress.mayorEmails}{" "}
+                        starostovia, 🏛️ {harvestBatchProgress.officeEmails} úrady) • 🔄 Opravené:{" "}
+                        {harvestBatchProgress.repairedBroken} • Zostáva:{" "}
+                        {harvestBatchProgress.remaining}
+                      </span>
+                      {harvestBatchProgress.running && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            harvestAbortRef.current = true;
+                          }}
+                          className="px-2.5 py-1 rounded-lg bg-rose-600 hover:bg-rose-500 text-white font-bold cursor-pointer"
+                        >
+                          ⏹️ Pozastaviť
+                        </button>
+                      )}
+                    </div>
+                    {harvestBatchProgress.recentFinds.length > 0 && (
+                      <div className="max-h-36 overflow-y-auto space-y-1 pt-1 border-t border-slate-800">
+                        {harvestBatchProgress.recentFinds.map((f, idx) => (
+                          <div
+                            key={`${f.email}-${idx}`}
+                            className="flex items-center justify-between gap-2"
+                          >
+                            <span className="text-slate-200 truncate">
+                              {f.action === "REPAIRED" ? "🔄" : "✅"} {f.municipalityName}
+                            </span>
+                            <span className="text-teal-300 font-mono truncate">
+                              {f.emailType === "starosta" ? "⭐" : "🏛️"} {f.email}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
 
             {contactToolTab === "harvest" && (
               <div className="space-y-3">
@@ -1494,6 +2271,7 @@ export default function StudioOutreachPanel() {
                                     🏘️ do 5 000 obyv.
                                   </span>
                                 )}
+                                {renderReoonBadge(c.reoonStatus, c.emailType)}
                               </div>
                               <div className="text-teal-300 text-[11px] truncate">{c.email}</div>
                               {c.websiteUrl && (
@@ -1616,6 +2394,7 @@ export default function StudioOutreachPanel() {
                                     </span>
                                   )
                                 )}
+                                {renderReoonBadge(c.reoonStatus, c.emailType)}
                               </div>
                               <div className="text-teal-300 text-[11px] truncate">{c.email}</div>
                               {c.bounced && c.bounceReason && (
