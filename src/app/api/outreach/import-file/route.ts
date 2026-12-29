@@ -62,7 +62,7 @@ export async function POST(req: NextRequest) {
       fileName,
       rowsParsed: rows.length,
       ...stats,
-      message: `Súbor „${fileName}“ nahratý: pridaných ${stats.addedCount} nových obcí, aktualizovaných ${stats.updatedCount}, preskočených ${stats.skippedCount}.`,
+      message: `Súbor „${fileName}“ nahratý: pridaných ${stats.addedCount} nových obcí, aktualizovaných ${stats.updatedCount}${stats.repairedCount ? ` (opravených ${stats.repairedCount} zlých/unknown)` : ""}, preskočených ${stats.skippedCount}.`,
       state: toSafeClientState(state),
     });
   } catch (err: unknown) {

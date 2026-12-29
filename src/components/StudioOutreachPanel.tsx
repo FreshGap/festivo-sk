@@ -233,7 +233,10 @@ export default function StudioOutreachPanel() {
   const [manWeb, setManWeb] = useState("");
 
   // List Filter Tab
-  const [listView, setListView] = useState<"waiting" | "sent_in_campaign" | "all_db">("waiting");
+  const [listView, setListView] = useState<"waiting" | "sent_in_campaign" | "needs_lookup" | "all_db">("waiting");
+  const [exportIncludeCatchAll, setExportIncludeCatchAll] = useState(false);
+  const [editingContactId, setEditingContactId] = useState<string | null>(null);
+  const [editingEmailValue, setEditingEmailValue] = useState("");
   const [searchQuery, setSearchQuery] = useState("");
   const [visibleLimit, setVisibleLimit] = useState(100);
 
@@ -444,10 +447,13 @@ export default function StudioOutreachPanel() {
     }
   };
 
-  const handleStartBulkReoon = async (resumeTask?: {
-    taskId: string;
-    submittedCount?: number;
-  }) => {
+  const handleStartBulkReoon = async (
+    resumeTask?: {
+      taskId: string;
+      submittedCount?: number;
+    },
+    retryUnknown = false
+  ) => {
     if (reoonRunningRef.current) return;
     if (!resumeTask && busy !== null) return;
 
@@ -514,7 +520,10 @@ export default function StudioOutreachPanel() {
       let cacheHits = 0;
 
       if (!activeTaskId) {
-        const { res, json } = await postJsonSafe({ action: "START_BULK_REOON" });
+        const { res, json } = await postJsonSafe({
+          action: "START_BULK_REOON",
+          retryUnknown,
+        });
         if (!res.ok || json.ok === false) {
           setNotice({
             type: "err",
@@ -1167,13 +1176,24 @@ export default function StudioOutreachPanel() {
               <button
                 type="button"
                 disabled={busy !== null || data.reoonStats.pending === 0}
-                onClick={() => handleStartBulkReoon()}
+                onClick={() => handleStartBulkReoon(undefined, false)}
                 className="px-4 py-2 rounded-xl bg-indigo-500 hover:bg-indigo-400 text-white font-extrabold text-xs cursor-pointer disabled:opacity-40"
               >
                 {busy === "REOON_BULK"
                   ? "⏳ Prebieha Reoon Bulk..."
                   : `🛡️ Overiť všetky neoverené cez Reoon Bulk (${data.reoonStats.pending})`}
               </button>
+              {data.reoonStats.unknown > 0 && (
+                <button
+                  type="button"
+                  disabled={busy !== null}
+                  onClick={() => handleStartBulkReoon(undefined, true)}
+                  title="Zmaže unknown výsledky z cache a skúsi ich znova preveriť cez Reoon (rieši dočasný greylisting – za stále unknown Reoon kredit nestrháva)"
+                  className="px-3.5 py-2 rounded-xl bg-orange-500/20 hover:bg-orange-500/30 border border-orange-400/50 text-orange-200 font-extrabold text-xs cursor-pointer disabled:opacity-40"
+                >
+                  🔄 Znova preveriť Unknown ({data.reoonStats.unknown})
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => setShowReoonConfig((v) => !v)}
@@ -1837,9 +1857,10 @@ export default function StudioOutreachPanel() {
                     </strong>
                   </div>
                   <div className="p-2.5 rounded-xl bg-slate-950 border border-slate-800">
-                    <span className="text-slate-400 block">Zlé / Bounced</span>
+                    <span className="text-slate-400 block">Bounce + Unknown</span>
                     <strong className="text-rose-300 text-sm">
-                      {data.catalogStats.brokenContactsToRepair}
+                      {data.catalogStats.brokenContactsToRepair} +{" "}
+                      {data.catalogStats.unknownContactsToRepair ?? data.reoonStats.unknown}
                     </strong>
                   </div>
                   <div className="p-2.5 rounded-xl bg-slate-950 border border-slate-800">
@@ -1939,6 +1960,50 @@ export default function StudioOutreachPanel() {
                     )}
                   </div>
                 )}
+
+                {/* EXPORT OBCÍ NA RUČNÉ DOHĽADANIE */}
+                <div className="p-3.5 rounded-2xl bg-slate-950 border border-amber-400/35 space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-xs font-extrabold text-amber-300">
+                      📥 Export obcí na ručné dohľadanie (Chýbajúce + Bounce/Invalid + Unknown)
+                    </span>
+                    <label className="flex items-center gap-1.5 text-[10px] text-slate-300 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={exportIncludeCatchAll}
+                        onChange={(e) => setExportIncludeCatchAll(e.target.checked)}
+                        className="accent-amber-400"
+                      />
+                      <span>Zahrnúť aj Catch-All ({data.reoonStats.catchAll})</span>
+                    </label>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <a
+                      href={`/api/outreach?format=needs_lookup_xlsx${exportIncludeCatchAll ? "&includeCatchAll=1" : ""}`}
+                      download
+                      className="px-3.5 py-2 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-extrabold text-xs"
+                    >
+                      📥 Stiahnuť Excel (.xlsx) na dohľadanie (
+                      {data.catalogStats.missingMunicipalities +
+                        data.reoonStats.rejected +
+                        data.reoonStats.unknown +
+                        (exportIncludeCatchAll ? data.reoonStats.catchAll : 0)}
+                      )
+                    </a>
+                    <a
+                      href={`/api/outreach?format=needs_lookup_csv${exportIncludeCatchAll ? "&includeCatchAll=1" : ""}`}
+                      download
+                      className="px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 font-bold text-xs"
+                    >
+                      📄 Stiahnuť CSV
+                    </a>
+                  </div>
+                  <p className="text-[10px] text-slate-400">
+                    V stĺpci <strong>„Nový e-mail“</strong> dopíš dohľadané adresy a súbor nahraj
+                    späť v karte <strong>📋 CSV / Excel</strong> — systém automaticky prepíše
+                    zlý/unknown kontakt podľa názvu obce a pripraví ho na Reoon overenie.
+                  </p>
+                </div>
               </div>
             )}
 
@@ -2194,7 +2259,7 @@ export default function StudioOutreachPanel() {
               </div>
             </div>
 
-            <div className="grid grid-cols-3 gap-1.5 p-1 rounded-2xl bg-slate-950 border border-slate-800 text-[11px] font-extrabold">
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5 p-1 rounded-2xl bg-slate-950 border border-slate-800 text-[11px] font-extrabold">
               <button
                 type="button"
                 onClick={() => setListView("waiting")}
@@ -2204,7 +2269,7 @@ export default function StudioOutreachPanel() {
                     : "text-slate-400 hover:text-white"
                 }`}
               >
-                ⏳ Čakajúce v kampani ({waitingContactsInCampaign.length})
+                ⏳ Čakajúce ({waitingContactsInCampaign.length})
               </button>
               <button
                 type="button"
@@ -2215,7 +2280,18 @@ export default function StudioOutreachPanel() {
                     : "text-slate-400 hover:text-white"
                 }`}
               >
-                ✅ Oslovené v kampani ({sentRecordsInCampaign.length})
+                ✅ Oslovené ({sentRecordsInCampaign.length})
+              </button>
+              <button
+                type="button"
+                onClick={() => setListView("needs_lookup")}
+                className={`py-2 px-2 rounded-xl cursor-pointer transition ${
+                  listView === "needs_lookup"
+                    ? "bg-rose-500 text-white"
+                    : "text-rose-300 hover:text-white"
+                }`}
+              >
+                ⚠️ Bounce &amp; Unknown ({data.reoonStats.rejected + data.reoonStats.unknown})
               </button>
               <button
                 type="button"
@@ -2226,7 +2302,7 @@ export default function StudioOutreachPanel() {
                     : "text-slate-400 hover:text-white"
                 }`}
               >
-                🏛️ Celá databáza ({data.contacts.length})
+                🏛️ Celá DB ({data.contacts.length})
               </button>
             </div>
 
@@ -2345,6 +2421,142 @@ export default function StudioOutreachPanel() {
                       </div>
                     ))
                 ))}
+
+              {listView === "needs_lookup" && (() => {
+                const problemContacts = data.contacts.filter((c) => {
+                  const st = String(c.reoonStatus || "").trim().toLowerCase();
+                  const isManualStop =
+                    c.unsubscribed && !c.bounced && !REOON_HARD_REJECT_SET.has(st);
+                  if (isManualStop) return false;
+                  const isProblem =
+                    Boolean(c.bounced) || REOON_HARD_REJECT_SET.has(st) || st === "unknown";
+                  if (!isProblem) return false;
+                  return (
+                    !q ||
+                    c.municipalityName.toLowerCase().includes(q) ||
+                    c.email.toLowerCase().includes(q)
+                  );
+                });
+                if (problemContacts.length === 0) {
+                  return (
+                    <div className="p-6 text-center text-xs text-emerald-300">
+                      Žiadne bounced / invalid / unknown kontakty pre zadaný filter.
+                    </div>
+                  );
+                }
+                const shown = problemContacts.slice(0, visibleLimit);
+                const remaining = problemContacts.length - shown.length;
+                return (
+                  <>
+                    {shown.map((c) => {
+                      const isEditing = editingContactId === c.id;
+                      const safeWeb = c.websiteUrl
+                        ? c.websiteUrl.startsWith("http")
+                          ? c.websiteUrl
+                          : `https://${c.websiteUrl}`
+                        : "";
+                      return (
+                        <div
+                          key={c.id}
+                          className="p-3 rounded-xl bg-rose-950/20 border border-rose-500/35 space-y-2 text-xs"
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div className="min-w-0">
+                              <div className="font-bold text-white flex flex-wrap items-center gap-2">
+                                <span className="truncate">{c.municipalityName}</span>
+                                {c.bounced && (
+                                  <span className="px-1.5 py-0.5 rounded bg-rose-500/25 border border-rose-500/40 text-rose-200 text-[10px] font-bold">
+                                    ⚠️ Bounce
+                                  </span>
+                                )}
+                                {renderReoonBadge(c.reoonStatus, c.emailType)}
+                              </div>
+                              <div className="text-rose-200 font-mono text-[11px] truncate">
+                                {c.email}
+                              </div>
+                              {safeWeb && (
+                                <a
+                                  href={safeWeb}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="text-teal-300 hover:underline text-[10px] truncate block"
+                                >
+                                  {c.websiteUrl} ↗
+                                </a>
+                              )}
+                              {c.bounceReason && (
+                                <div className="text-[10px] text-rose-300 truncate">
+                                  {c.bounceReason}
+                                </div>
+                              )}
+                            </div>
+
+                            {!isEditing && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setEditingContactId(c.id);
+                                  setEditingEmailValue(c.email);
+                                }}
+                                className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-amber-200 font-bold text-[11px] cursor-pointer shrink-0"
+                              >
+                                ✏️ Opraviť e-mail
+                              </button>
+                            )}
+                          </div>
+
+                          {isEditing && (
+                            <div className="flex flex-wrap items-center gap-2 pt-1 border-t border-rose-500/20">
+                              <input
+                                type="email"
+                                value={editingEmailValue}
+                                onChange={(e) => setEditingEmailValue(e.target.value)}
+                                placeholder="novy@obec.sk"
+                                className="flex-1 min-w-[200px] px-2.5 py-1.5 rounded-lg bg-slate-950 border border-amber-400/50 text-xs text-white font-mono"
+                              />
+                              <button
+                                type="button"
+                                disabled={busy !== null || !editingEmailValue.trim()}
+                                onClick={async () => {
+                                  await postAction("UPD_EMAIL", {
+                                    action: "UPDATE_CONTACT_EMAIL",
+                                    contactId: c.id,
+                                    newEmail: editingEmailValue.trim(),
+                                  });
+                                  setEditingContactId(null);
+                                  setEditingEmailValue("");
+                                }}
+                                className="px-3 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-extrabold text-[11px] cursor-pointer disabled:opacity-40"
+                              >
+                                💾 Uložiť
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setEditingContactId(null);
+                                  setEditingEmailValue("");
+                                }}
+                                className="px-2.5 py-1.5 rounded-lg bg-slate-800 text-slate-300 font-bold text-[11px] cursor-pointer"
+                              >
+                                Zrušiť
+                              </button>
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+                    {remaining > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => setVisibleLimit((v) => v + 100)}
+                        className="w-full py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-bold text-slate-200 cursor-pointer"
+                      >
+                        Zobraziť ďalších 100 (zostáva {remaining})
+                      </button>
+                    )}
+                  </>
+                );
+              })()}
 
               {listView === "all_db" &&
                 (data.contacts.length === 0 ? (

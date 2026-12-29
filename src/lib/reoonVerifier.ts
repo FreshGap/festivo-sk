@@ -104,6 +104,25 @@ export async function saveReoonCacheEntries(entries: ReoonCachedEntry[]): Promis
   }
 }
 
+export async function removeEmailsFromReoonCache(emails: string[]): Promise<number> {
+  if (!emails || emails.length === 0) return 0;
+  const current = await loadReoonCacheMap();
+  let removed = 0;
+
+  for (const raw of emails) {
+    const em = String(raw || "").trim().toLowerCase();
+    if (em && Object.prototype.hasOwnProperty.call(current, em)) {
+      delete current[em];
+      removed++;
+    }
+  }
+
+  if (removed > 0) {
+    await saveFestivoJsonObject(REOON_CACHE_STORAGE_KEY, current);
+  }
+  return removed;
+}
+
 export async function checkReoonBalance(apiKeyOverride?: string): Promise<ReoonBalanceInfo> {
   const key = resolveReoonApiKey(apiKeyOverride);
   if (!key) {

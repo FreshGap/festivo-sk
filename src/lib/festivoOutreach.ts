@@ -16,6 +16,7 @@ import {
   getReoonBulkTaskStatus,
   loadReoonCacheMap,
   saveReoonCacheEntries,
+  removeEmailsFromReoonCache,
   readActiveReoonBulkTask,
   writeActiveReoonBulkTask,
   clearActiveReoonBulkTask,
@@ -144,6 +145,7 @@ export interface SafeOutreachStateForClient {
     coveredMunicipalities: number;
     missingMunicipalities: number;
     brokenContactsToRepair: number;
+    unknownContactsToRepair: number;
     remainingHarvestQueue: number;
     attemptedNoEmailCount: number;
   };
@@ -1018,6 +1020,7 @@ function getMasterMunicipalityCatalog(): CatalogMunicipalityItem[] {
 function computeCatalogCoverage(state: FestivoOutreachState): {
   catalog: CatalogMunicipalityItem[];
   brokenContacts: MunicipalContact[];
+  unknownContacts: MunicipalContact[];
   missingItems: CatalogMunicipalityItem[];
   remainingQueue: Array<
     | { kind: "REPAIR"; normKey: string; contact: MunicipalContact; catalogItem?: CatalogMunicipalityItem }
@@ -1057,6 +1060,12 @@ function computeCatalogCoverage(state: FestivoOutreachState): {
   const brokenContacts = state.contacts.filter((c) => {
     if (isPartnerMunicipalityBlocked(c, state.settings) !== null) return false;
     return Boolean(c.bounced) || isReoonHardRejectedStatus(c.reoonStatus);
+  });
+
+  const unknownContacts = state.contacts.filter((c) => {
+    if (isPartnerMunicipalityBlocked(c, state.settings) !== null) return false;
+    if (c.unsubscribed || c.bounced) return false;
+    return String(c.reoonStatus || "").trim().toLowerCase() === "unknown";
   });
 
   const missingItems: CatalogMunicipalityItem[] = [];
@@ -1112,9 +1121,25 @@ function computeCatalogCoverage(state: FestivoOutreachState): {
     });
   }
 
+  for (const c of unknownContacts) {
+    const nk = normalizeMunicipalityLookupKey(c.municipalityName) || c.id;
+    const repairKey = `repair:${nk}:${c.email.toLowerCase()}`;
+    if (attempted[repairKey]) continue;
+    remainingQueue.push({
+      kind: "REPAIR",
+      normKey: repairKey,
+      contact: c,
+      catalogItem: findCatalogForContact(c),
+    });
+  }
+
   const attemptedNoEmailCount =
     missingItems.filter((item) => Boolean(attempted[item.normKey])).length +
     brokenContacts.filter((c) => {
+      const nk = normalizeMunicipalityLookupKey(c.municipalityName) || c.id;
+      return Boolean(attempted[`repair:${nk}:${c.email.toLowerCase()}`]);
+    }).length +
+    unknownContacts.filter((c) => {
       const nk = normalizeMunicipalityLookupKey(c.municipalityName) || c.id;
       return Boolean(attempted[`repair:${nk}:${c.email.toLowerCase()}`]);
     }).length;
@@ -1122,6 +1147,7 @@ function computeCatalogCoverage(state: FestivoOutreachState): {
   return {
     catalog,
     brokenContacts,
+    unknownContacts,
     missingItems,
     remainingQueue,
     stats: {
@@ -1129,6 +1155,7 @@ function computeCatalogCoverage(state: FestivoOutreachState): {
       coveredMunicipalities,
       missingMunicipalities: missingItems.length,
       brokenContactsToRepair: brokenContacts.length,
+      unknownContactsToRepair: unknownContacts.length,
       remainingHarvestQueue: remainingQueue.length,
       attemptedNoEmailCount,
     },
@@ -1426,19 +1453,23 @@ function scoreEmailPriority(email: string, contexts: string[] = [], pageHints: s
 export function importRowsIntoState(
   state: FestivoOutreachState,
   rows: string[][]
-): { addedCount: number; updatedCount: number; skippedCount: number } {
+): { addedCount: number; updatedCount: number; repairedCount: number; skippedCount: number } {
   const existingByEmail = new Map<string, MunicipalContact>();
+  const existingByNormName = new Map<string, MunicipalContact>();
   for (const c of state.contacts) {
     existingByEmail.set(c.email.toLowerCase(), c);
+    const nk = normalizeMunicipalityLookupKey(c.municipalityName);
+    if (nk) existingByNormName.set(nk, c);
   }
 
   let addedCount = 0;
   let updatedCount = 0;
+  let repairedCount = 0;
   let skippedCount = 0;
   const newlyAdded: MunicipalContact[] = [];
 
   if (!rows || rows.length === 0) {
-    return { addedCount, updatedCount, skippedCount };
+    return { addedCount, updatedCount, repairedCount, skippedCount };
   }
 
   // Detekcia hlavičkového riadku a indexov stĺpcov
@@ -1446,6 +1477,9 @@ export function importRowsIntoState(
   let colName = -1;
   let colMayorEmail = -1;
   let colGeneralEmail = -1;
+  let colNewEmail = -1;
+  let colOldEmail = -1;
+  const colMetaIgnoreSet = new Set<number>();
   let colWeb = -1;
   let colSalutation = -1;
   let colPhone = -1;
@@ -1461,6 +1495,13 @@ export function importRowsIntoState(
     firstRow.forEach((h, idx) => {
       if (colName === -1 && /(obec|mesto|názov|nazov|organiz|municipality)/i.test(h) && !/web|mail/i.test(h)) {
         colName = idx;
+      } else if (/(nov[ýy]\s*e-?mail|opraven[ýy]\s*e-?mail|new[_\s-]*e-?mail)/i.test(h)) {
+        colNewEmail = idx;
+      } else if (
+        /(doteraj[šs][íi]|p[ôo]vodn[ýy]|star[ýy]|neplatn[ýy]|zl[ýy]|old|bad)/i.test(h) &&
+        /(e-?mail|mail)/i.test(h)
+      ) {
+        colOldEmail = idx;
       } else if (/(starost|prim[aá]tor)/i.test(h) && /(mail|kontakt|adresa)/i.test(h)) {
         colMayorEmail = idx;
       } else if (/(e-?mail|mail)/i.test(h)) {
@@ -1471,6 +1512,8 @@ export function importRowsIntoState(
         colSalutation = idx;
       } else if (/(tel|mobil|číslo|cislo)/i.test(h)) {
         colPhone = idx;
+      } else if (/(stav|kateg[óo]ria|d[ôo]vod|pozn[áa]mka|status)/i.test(h)) {
+        colMetaIgnoreSet.add(idx);
       }
     });
   }
@@ -1479,11 +1522,11 @@ export function importRowsIntoState(
     const rawCells = rows[rIdx].map((c) => String(c || "").replace(/^["']|["']$/g, "").trim());
     if (rawCells.every((c) => !c)) continue;
 
-    // Nazbierame všetky platné e-maily v riadku (môže ich byť viac v stĺpcoch alebo v jednej bunke)
+    // Nazbierame všetky platné e-maily v riadku (ak je prítomný stĺpec "Nový e-mail", čítame výhradne z neho!)
     const emailCandidates: { email: string; score: number }[] = [];
     const seenInRow = new Set<string>();
 
-    rawCells.forEach((cell, cIdx) => {
+    const scanCell = (cell: string, cIdx: number) => {
       const found = cell.match(/[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,10}/g) || [];
       for (const f of found) {
         const em = repairTruncatedMunicipalEmail(f);
@@ -1493,7 +1536,16 @@ export function importRowsIntoState(
         if (cIdx === colMayorEmail) sc += 250;
         emailCandidates.push({ email: em, score: sc });
       }
-    });
+    };
+
+    if (colNewEmail >= 0) {
+      scanCell(rawCells[colNewEmail] || "", colNewEmail);
+    } else {
+      rawCells.forEach((cell, cIdx) => {
+        if (cIdx === colOldEmail) return;
+        scanCell(cell, cIdx);
+      });
+    }
 
     if (emailCandidates.length === 0) {
       skippedCount++;
@@ -1517,7 +1569,13 @@ export function importRowsIntoState(
       "";
 
     const nonSpecialCells = rawCells.filter(
-      (p) => p && !p.includes("@") && p !== urlPart && p !== phonePart
+      (p, idx) =>
+        p &&
+        !p.includes("@") &&
+        p !== urlPart &&
+        p !== phonePart &&
+        idx !== colOldEmail &&
+        !colMetaIgnoreSet.has(idx)
     );
 
     const municipalityName =
@@ -1547,22 +1605,69 @@ export function importRowsIntoState(
       }
       if (urlPart && !existing.websiteUrl) existing.websiteUrl = urlPart;
       if (phonePart && !existing.phone) existing.phone = phonePart;
+      if (
+        colNewEmail >= 0 &&
+        String(existing.reoonStatus || "").trim().toLowerCase() === "unknown" &&
+        !existing.unsubscribed
+      ) {
+        existing.reoonStatus = "pending";
+        existing.reoonCheckedAt = null;
+      }
       updatedCount++;
     } else {
-      const newContact: MunicipalContact = {
-        id: crypto.randomUUID(),
-        municipalityName,
-        email: cleanEmail,
-        salutation,
-        websiteUrl: urlPart,
-        phone: phonePart,
-        notes: noteParts.join(" • "),
-        unsubscribed: false,
-        createdAt: new Date().toISOString(),
-      };
-      newlyAdded.push(newContact);
-      existingByEmail.set(cleanEmail, newContact);
-      addedCount++;
+      const normName = normalizeMunicipalityLookupKey(municipalityName);
+      const byName = normName ? existingByNormName.get(normName) : undefined;
+      const isManualStop =
+        byName &&
+        byName.unsubscribed &&
+        !byName.bounced &&
+        !isReoonHardRejectedStatus(byName.reoonStatus);
+      const isRepairableStatus =
+        byName &&
+        !isManualStop &&
+        (Boolean(byName.bounced) ||
+          isReoonHardRejectedStatus(byName.reoonStatus) ||
+          String(byName.reoonStatus || "").trim().toLowerCase() === "unknown");
+
+      if (byName && isRepairableStatus) {
+        const oldEmail = byName.email;
+        existingByEmail.delete(oldEmail.toLowerCase());
+        byName.email = cleanEmail;
+        if (urlPart) byName.websiteUrl = urlPart;
+        if (phonePart && !byName.phone) byName.phone = phonePart;
+        byName.unsubscribed = false;
+        byName.bounced = false;
+        byName.bouncedAt = null;
+        byName.bounceReason = undefined;
+        byName.reoonStatus = "pending";
+        byName.reoonSafeToSend = undefined;
+        byName.reoonCheckedAt = null;
+        const note = `✏️ Ručne opravený e-mail (${oldEmail} -> ${cleanEmail})`;
+        if (!byName.notes.includes(note)) {
+          byName.notes = byName.notes ? `${byName.notes} | ${note}` : note;
+        }
+        existingByEmail.set(cleanEmail, byName);
+        repairedCount++;
+        updatedCount++;
+      } else {
+        const newContact: MunicipalContact = {
+          id: crypto.randomUUID(),
+          municipalityName,
+          email: cleanEmail,
+          salutation,
+          websiteUrl: urlPart,
+          phone: phonePart,
+          notes: noteParts.join(" • "),
+          unsubscribed: false,
+          reoonStatus: "pending",
+          reoonCheckedAt: null,
+          createdAt: new Date().toISOString(),
+        };
+        newlyAdded.push(newContact);
+        existingByEmail.set(cleanEmail, newContact);
+        if (normName) existingByNormName.set(normName, newContact);
+        addedCount++;
+      }
     }
   }
 
@@ -1570,13 +1675,13 @@ export function importRowsIntoState(
     state.contacts.unshift(...newlyAdded);
   }
 
-  return { addedCount, updatedCount, skippedCount };
+  return { addedCount, updatedCount, repairedCount, skippedCount };
 }
 
 export function importContactsIntoState(
   state: FestivoOutreachState,
   rawText: string
-): { addedCount: number; updatedCount: number; skippedCount: number } {
+): { addedCount: number; updatedCount: number; repairedCount: number; skippedCount: number } {
   const rows = parseCsvMatrix(rawText);
   return importRowsIntoState(state, rows);
 }
@@ -1776,28 +1881,105 @@ function toAsciiSlug(text: string): string {
     .replace(/^-+|-+$/g, "");
 }
 
+let eObceMasterIndexCache: { fetchedAt: number; map: Map<string, string[]> } | null = null;
+const EOBCE_INDEX_TTL_MS = 6 * 3600 * 1000;
+
+async function getEObceMasterUrlIndex(): Promise<Map<string, string[]>> {
+  if (
+    eObceMasterIndexCache &&
+    Date.now() - eObceMasterIndexCache.fetchedAt < EOBCE_INDEX_TTL_MS &&
+    eObceMasterIndexCache.map.size > 1000
+  ) {
+    return eObceMasterIndexCache.map;
+  }
+
+  const map = new Map<string, string[]>();
+  const offsets = [0, 500, 1000, 1500, 2000, 2500];
+  const linkRe = /<a[^>]+href=["'](https?:\/\/www\.e-obce\.sk\/obec\/[^"']+\.html)["'][^>]*>([^<]+)<\/a>/gi;
+
+  await Promise.all(
+    offsets.map(async (offset) => {
+      try {
+        const res = await fetch(
+          `https://www.e-obce.sk/zoznam_vsetkych_obci.html?strana=${offset}`,
+          {
+            headers: {
+              "User-Agent":
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+              "Accept-Language": "sk-SK,sk;q=0.9",
+            },
+            signal: AbortSignal.timeout(8000),
+          }
+        );
+        if (!res.ok) return;
+        const html = await res.text();
+        let m: RegExpExecArray | null;
+        linkRe.lastIndex = 0;
+        while ((m = linkRe.exec(html)) !== null) {
+          const url = m[1].trim();
+          const label = decodeHtmlEntities(m[2]).trim();
+          const nk = normalizeMunicipalityLookupKey(label);
+          if (!nk) continue;
+          const existing = map.get(nk) || [];
+          if (!existing.includes(url)) {
+            existing.push(url);
+            map.set(nk, existing);
+          }
+        }
+      } catch {
+        // Ignore single offset failure
+      }
+    })
+  );
+
+  if (map.size > 500) {
+    eObceMasterIndexCache = { fetchedAt: Date.now(), map };
+  }
+  return map;
+}
+
 async function fetchEObceDirectoryContact(
   municipalityName: string,
   excludeEmails: Set<string>,
   reoonCacheMap: Record<string, ReoonCachedEntry>
 ): Promise<{ email: string; emailType: "starosta" | "urad"; websiteUrl: string } | null> {
   const districtMatch = municipalityName.match(/\(okres\s+([^)]+)\)/i);
+  const districtNorm = districtMatch?.[1]
+    ? normalizeMunicipalityLookupKey(districtMatch[1])
+    : "";
+  const districtSlug = districtMatch?.[1] ? toAsciiSlug(districtMatch[1]) : "";
   const baseName = stripDistrictParens(municipalityName)
     .replace(/^(obec|mesto)\s+/i, "")
     .replace(/^(Bratislava|Košice)\s*[-–]\s*mestsk[áa]\s+[čc]as[ťt]\s+/i, "")
     .trim();
   const baseSlug = toAsciiSlug(baseName);
+  const compactSlug = baseSlug.replace(/-/g, "");
   if (!baseSlug || baseSlug.length < 2) return null;
 
-  const candidateUrls: string[] = [];
-  if (districtMatch?.[1]) {
-    const distSlug = toAsciiSlug(districtMatch[1]);
-    if (distSlug) {
-      candidateUrls.push(`https://www.e-obce.sk/obec/${baseSlug}-${distSlug}/${baseSlug}-${distSlug}.html`);
-      candidateUrls.push(`https://www.e-obce.sk/obec/${baseSlug}_${distSlug}/${baseSlug}.html`);
-    }
+  const baseNorm = normalizeMunicipalityLookupKey(baseName);
+  const indexMap = await getEObceMasterUrlIndex();
+  const indexUrls = [...(indexMap.get(baseNorm) || [])];
+
+  if (indexUrls.length > 1 && districtSlug) {
+    indexUrls.sort((a, b) => {
+      const aMatch = a.toLowerCase().includes(districtSlug) ? 1 : 0;
+      const bMatch = b.toLowerCase().includes(districtSlug) ? 1 : 0;
+      return bMatch - aMatch;
+    });
   }
-  candidateUrls.push(`https://www.e-obce.sk/obec/${baseSlug}/${baseSlug}.html`);
+
+  const candidateUrls: string[] = [...indexUrls];
+  const pushUnique = (u: string) => {
+    if (u && !candidateUrls.includes(u)) candidateUrls.push(u);
+  };
+
+  if (districtSlug) {
+    pushUnique(`https://www.e-obce.sk/obec/${baseSlug}-${districtSlug}/${baseSlug}-${districtSlug}.html`);
+    pushUnique(`https://www.e-obce.sk/obec/${baseSlug}-${districtSlug}/${baseSlug}.html`);
+    pushUnique(`https://www.e-obce.sk/obec/${baseSlug}_${districtSlug}/${baseSlug}.html`);
+  }
+  pushUnique(`https://www.e-obce.sk/obec/${compactSlug}/${baseSlug}.html`);
+  pushUnique(`https://www.e-obce.sk/obec/${baseSlug}/${baseSlug}.html`);
 
   for (const url of candidateUrls) {
     try {
@@ -1812,6 +1994,19 @@ async function fetchEObceDirectoryContact(
       if (!res.ok) continue;
       const html = await res.text();
       if (!html || html.length < 500) continue;
+
+      // Pri rovnomenných obciach v rôznych okresoch overíme zhodu okresu na karte e-obce.sk
+      if (indexUrls.length > 1 && districtNorm) {
+        const okresMatch = html.match(/Okres:\s*<\/td>\s*<td[^>]*>([\s\S]*?)<\/td>/i);
+        if (okresMatch?.[1]) {
+          const pageOkresNorm = normalizeMunicipalityLookupKey(
+            decodeHtmlEntities(okresMatch[1].replace(/<[^>]+>/g, " "))
+          );
+          if (pageOkresNorm && !pageOkresNorm.includes(districtNorm) && !districtNorm.includes(pageOkresNorm)) {
+            continue;
+          }
+        }
+      }
 
       let discoveredWeb = "";
       const webCellMatch = html.match(/Web:\s*<\/div>\s*<\/td>\s*<td[^>]*>([\s\S]*?)<\/td>/i);
@@ -2175,6 +2370,59 @@ export async function harvestMissingAndBrokenMunicipalitiesBatch(options?: {
                   phone,
                   source: "web",
                 };
+              } else {
+                // Priame preskúšanie najčastejších podstránok (ak sú odkazy skryté v JS menu)
+                let origin = "";
+                try {
+                  origin = new URL(websiteUrl).origin;
+                } catch {
+                  origin = "";
+                }
+                if (origin) {
+                  const directPaths = ["/kontakt", "/kontakty", "/obecny-urad", "/starosta-obce"];
+                  const extraPages: Array<{ url: string; title: string; html: string; text: string }> = [];
+                  await Promise.all(
+                    directPaths.map(async (p) => {
+                      const targetUrl = `${origin}${p}`;
+                      try {
+                        const r = await fetch(targetUrl, {
+                          headers: {
+                            "User-Agent":
+                              "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+                            "Accept-Language": "sk-SK,sk;q=0.9",
+                          },
+                          signal: AbortSignal.timeout(3500),
+                        });
+                        if (!r.ok) return;
+                        const ct = (r.headers.get("content-type") || "").toLowerCase();
+                        if (!ct.includes("html")) return;
+                        const html = await r.text();
+                        if (html.length > 200) {
+                          extraPages.push({ url: r.url || targetUrl, title: municipalityName, html, text: "" });
+                        }
+                      } catch {
+                        // ignore unreachable subpage
+                      }
+                    })
+                  );
+                  if (extraPages.length > 0) {
+                    const extraRanked = extractRankedMunicipalEmails(
+                      extraPages,
+                      websiteUrl,
+                      excludeEmails,
+                      reoonCacheMap
+                    );
+                    if (extraRanked.length > 0) {
+                      found = {
+                        email: extraRanked[0].email,
+                        emailType: extraRanked[0].emailType,
+                        websiteUrl,
+                        phone: "",
+                        source: "web-subpage",
+                      };
+                    }
+                  }
+                }
               }
             }
           }
@@ -2475,7 +2723,130 @@ async function finalizeFestivoBulkReoonTask(
   };
 }
 
-export async function startFestivoBulkReoonVerification() {
+export async function buildMunicipalitiesNeedingLookupReport(options?: {
+  includeCatchAll?: boolean;
+}): Promise<{
+  headers: string[];
+  rows: string[][];
+  counts: {
+    missing: number;
+    bounceInvalid: number;
+    unknown: number;
+    catchAll: number;
+    total: number;
+  };
+}> {
+  const state = await loadOutreachState();
+  const coverage = computeCatalogCoverage(state);
+  const includeCatchAll = Boolean(options?.includeCatchAll);
+
+  const reportItems: Array<{
+    municipalityName: string;
+    category: string;
+    websiteUrl: string;
+    phone: string;
+    oldEmail: string;
+    newEmail: string;
+    reason: string;
+  }> = [];
+
+  let missing = 0;
+  let bounceInvalid = 0;
+  let unknown = 0;
+  let catchAll = 0;
+
+  for (const item of coverage.missingItems) {
+    missing++;
+    reportItems.push({
+      municipalityName: item.municipalityName,
+      category: "CHÝBA E-MAIL",
+      websiteUrl: item.websiteUrl || "",
+      phone: "",
+      oldEmail: "",
+      newEmail: "",
+      reason: item.websiteUrl
+        ? "Na webe obce ani na e-obce.sk sa nenašiel e-mail"
+        : "Obec nemá v registri web ani e-mail",
+    });
+  }
+
+  for (const c of state.contacts) {
+    if (isPartnerMunicipalityBlocked(c, state.settings) !== null) continue;
+    const st = String(c.reoonStatus || "").trim().toLowerCase();
+    const isManualStop =
+      c.unsubscribed && !c.bounced && !isReoonHardRejectedStatus(st);
+    if (isManualStop) continue;
+
+    if (c.bounced || isReoonHardRejectedStatus(st)) {
+      bounceInvalid++;
+      reportItems.push({
+        municipalityName: c.municipalityName,
+        category: "BOUNCE / INVALID",
+        websiteUrl: c.websiteUrl || "",
+        phone: c.phone || "",
+        oldEmail: c.email,
+        newEmail: "",
+        reason: c.bounceReason || `Reoon: ${st || "bounced"}`,
+      });
+    } else if (st === "unknown") {
+      unknown++;
+      reportItems.push({
+        municipalityName: c.municipalityName,
+        category: "REOON UNKNOWN",
+        websiteUrl: c.websiteUrl || "",
+        phone: c.phone || "",
+        oldEmail: c.email,
+        newEmail: "",
+        reason: "Mailserver neodpovedal Reoonu (možný greylisting – skús re-verify alebo iný e-mail)",
+      });
+    } else if (includeCatchAll && st === "catch_all") {
+      catchAll++;
+      reportItems.push({
+        municipalityName: c.municipalityName,
+        category: "CATCH-ALL",
+        websiteUrl: c.websiteUrl || "",
+        phone: c.phone || "",
+        oldEmail: c.email,
+        newEmail: "",
+        reason: "Doménový kôš (catch-all) – server akceptuje všetky adresy",
+      });
+    }
+  }
+
+  reportItems.sort((a, b) => a.municipalityName.localeCompare(b.municipalityName, "sk"));
+
+  return {
+    headers: [
+      "Názov obce / mesta",
+      "Stav",
+      "Web obce",
+      "Telefón",
+      "Doterajší (zlý) e-mail",
+      "Nový e-mail",
+      "Dôvod / Poznámka",
+    ],
+    rows: reportItems.map((r) => [
+      r.municipalityName,
+      r.category,
+      r.websiteUrl,
+      r.phone,
+      r.oldEmail,
+      r.newEmail,
+      r.reason,
+    ]),
+    counts: {
+      missing,
+      bounceInvalid,
+      unknown,
+      catchAll,
+      total: reportItems.length,
+    },
+  };
+}
+
+export async function startFestivoBulkReoonVerification(options?: {
+  retryUnknown?: boolean;
+}) {
   const state = await loadOutreachState();
   const reoonKey = getEffectiveReoonApiKey(state);
   if (!reoonKey) {
@@ -2511,6 +2882,24 @@ export async function startFestivoBulkReoonVerification() {
       );
     }
     await clearActiveReoonBulkTask();
+  }
+
+  if (options?.retryUnknown) {
+    const unknownContacts = state.contacts.filter(
+      (c) =>
+        !c.bounced &&
+        !c.unsubscribed &&
+        String(c.reoonStatus || "").trim().toLowerCase() === "unknown"
+    );
+    if (unknownContacts.length > 0) {
+      await removeEmailsFromReoonCache(unknownContacts.map((c) => c.email));
+      for (const c of unknownContacts) {
+        c.reoonStatus = "pending";
+        c.reoonSafeToSend = undefined;
+        c.reoonCheckedAt = null;
+      }
+      await saveOutreachState(state);
+    }
   }
 
   const pendingContacts = state.contacts.filter(

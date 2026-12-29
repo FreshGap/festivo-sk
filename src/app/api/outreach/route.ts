@@ -12,6 +12,7 @@ import {
   importRowsIntoState,
   harvestMunicipalContactsFromUrls,
   harvestMissingAndBrokenMunicipalitiesBatch,
+  buildMunicipalitiesNeedingLookupReport,
   startFestivoBulkReoonVerification,
   pollFestivoBulkReoonVerification,
   runCampaignSendBatch,
@@ -22,17 +23,65 @@ import {
   type OutreachCampaign,
 } from "@/lib/festivoOutreach";
 import { checkReoonBalance, readActiveReoonBulkTask } from "@/lib/reoonVerifier";
-import { parseSpreadsheetBuffer } from "@/lib/spreadsheetParser";
+import { parseSpreadsheetBuffer, buildStyledXlsxBuffer } from "@/lib/spreadsheetParser";
 import { isValidEmail } from "@/lib/security";
 import { requireStudioAuth } from "@/lib/studioAuth";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 60;
 
+function escapeSemicolonCsvCell(val: string): string {
+  const s = String(val ?? "");
+  if (/[;"\r\n]/.test(s)) {
+    return `"${s.replace(/"/g, '""')}"`;
+  }
+  return s;
+}
+
 export async function GET(req: NextRequest) {
   const unauthorized = requireStudioAuth(req);
   if (unauthorized) return unauthorized;
   try {
+    const format = req.nextUrl.searchParams.get("format") || "";
+    const includeCatchAll = req.nextUrl.searchParams.get("includeCatchAll") === "1";
+
+    if (format === "needs_lookup_xlsx" || format === "needs_lookup_csv") {
+      const report = await buildMunicipalitiesNeedingLookupReport({ includeCatchAll });
+      const dateStr = new Date().toISOString().slice(0, 10);
+
+      if (format === "needs_lookup_xlsx") {
+        const xlsxBuf = buildStyledXlsxBuffer({
+          title: "Obce na dohľadanie – Festivo.sk",
+          sheetName: "Obce na dohladanie",
+          headers: report.headers,
+          rows: report.rows,
+          colWidths: [34, 20, 38, 18, 36, 36, 46],
+        });
+        return new NextResponse(new Uint8Array(xlsxBuf), {
+          status: 200,
+          headers: {
+            "Content-Type":
+              "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            "Content-Disposition": `attachment; filename="festivo_obce_na_dohladanie_${dateStr}.xlsx"`,
+            "Cache-Control": "no-store",
+          },
+        });
+      }
+
+      const csvLines = [
+        report.headers.map(escapeSemicolonCsvCell).join(";"),
+        ...report.rows.map((r) => r.map(escapeSemicolonCsvCell).join(";")),
+      ];
+      return new NextResponse("\uFEFF" + csvLines.join("\r\n"), {
+        status: 200,
+        headers: {
+          "Content-Type": "text/csv; charset=utf-8",
+          "Content-Disposition": `attachment; filename="festivo_obce_na_dohladanie_${dateStr}.csv"`,
+          "Cache-Control": "no-store",
+        },
+      });
+    }
+
     const state = await loadOutreachState();
     const reoonKey = getEffectiveReoonApiKey(state);
     const [reoonBalance, activeTask] = await Promise.all([
@@ -85,7 +134,9 @@ export async function POST(req: NextRequest) {
     }
 
     if (action === "START_BULK_REOON") {
-      const res = await startFestivoBulkReoonVerification();
+      const res = await startFestivoBulkReoonVerification({
+        retryUnknown: Boolean(body.retryUnknown),
+      });
       return NextResponse.json(res, { status: res.ok ? 200 : 400 });
     }
 
@@ -383,7 +434,7 @@ export async function POST(req: NextRequest) {
         ok: true,
         rowsParsed: rows.length,
         ...stats,
-        message: `Projektový zoznam obcí SR naimportovaný: pridaných ${stats.addedCount} nových obcí, aktualizovaných ${stats.updatedCount}, preskočených ${stats.skippedCount} (bez e-mailu).`,
+        message: `Projektový zoznam obcí SR naimportovaný: pridaných ${stats.addedCount} nových obcí, aktualizovaných ${stats.updatedCount}${stats.repairedCount ? ` (opravených ${stats.repairedCount} zlých/unknown)` : ""}, preskočených ${stats.skippedCount} (bez e-mailu).`,
         state: toSafeClientState(state),
       });
     }
@@ -393,8 +444,57 @@ export async function POST(req: NextRequest) {
       await saveOutreachState(state);
       return NextResponse.json({
         ok: true,
-        message: `Import hotový: pridaných ${stats.addedCount} nových obcí, aktualizovaných ${stats.updatedCount}, preskočených ${stats.skippedCount}.`,
+        message: `Import hotový: pridaných ${stats.addedCount} nových obcí, aktualizovaných ${stats.updatedCount}${stats.repairedCount ? ` (opravených ${stats.repairedCount} zlých/unknown)` : ""}, preskočených ${stats.skippedCount}.`,
         ...stats,
+        state: toSafeClientState(state),
+      });
+    }
+
+    if (action === "UPDATE_CONTACT_EMAIL") {
+      const contactId = String(body.contactId || "").trim();
+      const newEmail = String(body.newEmail || "").trim().toLowerCase();
+      if (!contactId || !isValidEmail(newEmail)) {
+        return NextResponse.json(
+          { ok: false, error: "Zadaj platnú novú e-mailovú adresu." },
+          { status: 400 }
+        );
+      }
+      const target = state.contacts.find((c) => c.id === contactId);
+      if (!target) {
+        return NextResponse.json(
+          { ok: false, error: "Kontakt sa nenašiel." },
+          { status: 404 }
+        );
+      }
+      const dup = state.contacts.find(
+        (c) => c.id !== target.id && c.email.toLowerCase() === newEmail
+      );
+      if (dup) {
+        return NextResponse.json(
+          { ok: false, error: `E-mail ${newEmail} už existuje pri obci ${dup.municipalityName}.` },
+          { status: 409 }
+        );
+      }
+      const oldEmail = target.email;
+      target.email = newEmail;
+      if (typeof body.websiteUrl === "string" && body.websiteUrl.trim()) {
+        target.websiteUrl = body.websiteUrl.trim();
+      }
+      target.unsubscribed = false;
+      target.bounced = false;
+      target.bouncedAt = null;
+      target.bounceReason = undefined;
+      target.reoonStatus = "pending";
+      target.reoonSafeToSend = undefined;
+      target.reoonCheckedAt = null;
+      const note = `✏️ Upravený e-mail (${oldEmail} -> ${newEmail})`;
+      if (!target.notes.includes(note)) {
+        target.notes = target.notes ? `${target.notes} | ${note}` : note;
+      }
+      await saveOutreachState(state);
+      return NextResponse.json({
+        ok: true,
+        message: `Kontakt ${target.municipalityName} opravený: ${oldEmail} → ${newEmail} (pripravený na Reoon overenie).`,
         state: toSafeClientState(state),
       });
     }
