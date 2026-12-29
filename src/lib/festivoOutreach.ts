@@ -148,6 +148,7 @@ export interface SafeOutreachStateForClient {
     unknownContactsToRepair: number;
     remainingHarvestQueue: number;
     attemptedNoEmailCount: number;
+    googleSearchEnabled: boolean;
   };
 }
 
@@ -1158,6 +1159,7 @@ function computeCatalogCoverage(state: FestivoOutreachState): {
       unknownContactsToRepair: unknownContacts.length,
       remainingHarvestQueue: remainingQueue.length,
       attemptedNoEmailCount,
+      googleSearchEnabled: Boolean((process.env.GEMINI_API_KEY || "").trim()),
     },
   };
 }
@@ -1837,13 +1839,25 @@ function extractRankedMunicipalEmails(
       score += 25;
     }
 
+    const isGenericFreemail = GENERIC_CATALOG_DOMAINS.has(domain);
+    const isOfficialDomain = Boolean(
+      siteBaseDomain && (domain === siteBaseDomain || domain.endsWith(`.${siteBaseDomain}`))
+    );
+    const isContactLikePage = ev.pageHints.some((h) =>
+      /(kontakt|starost|primator|primátor|vedenie|samospr[aá]v|urad|úrad|e-obce)/i.test(h)
+    );
+
     for (const ctx of ev.contexts) {
       const cleanCtx = ctx.replace(/<[^>]+>/g, " ").toLowerCase();
       const mentionsMayor = /(starost[aeyk]|starostk[ay]|prim[aá]tor|prim[aá]tork|štatutár)/.test(cleanCtx);
       const mentionsExcludedRole = /(z[aá]stup|viceprim|kontrol[oó]r|matrik|[uú]čt|uct|dpo|gdpr|stavebn|tajomn[ií]k|prednost)/.test(cleanCtx);
       if (mentionsMayor && !mentionsExcludedRole) {
-        score += 195;
-        emailType = "starosta";
+        if (isOfficialDomain || isContactLikePage) {
+          score += 195;
+          emailType = "starosta";
+        } else {
+          score += 30;
+        }
         break;
       }
     }
@@ -1855,8 +1869,10 @@ function extractRankedMunicipalEmails(
       }
     }
 
-    if (siteBaseDomain && (domain === siteBaseDomain || domain.endsWith(`.${siteBaseDomain}`))) {
-      score += 120;
+    if (isOfficialDomain) {
+      score += 220;
+    } else if (siteBaseDomain && isGenericFreemail) {
+      score -= 60;
     }
 
     // Prefer cached safe/role addresses
@@ -1942,7 +1958,7 @@ async function fetchEObceDirectoryContact(
   municipalityName: string,
   excludeEmails: Set<string>,
   reoonCacheMap: Record<string, ReoonCachedEntry>
-): Promise<{ email: string; emailType: "starosta" | "urad"; websiteUrl: string } | null> {
+): Promise<{ email: string | null; emailType: "starosta" | "urad"; websiteUrl: string } | null> {
   const districtMatch = municipalityName.match(/\(okres\s+([^)]+)\)/i);
   const districtNorm = districtMatch?.[1]
     ? normalizeMunicipalityLookupKey(districtMatch[1])
@@ -2019,18 +2035,27 @@ async function fetchEObceDirectoryContact(
 
       const emailCellMatch = html.match(/Email:\s*<\/div>\s*<\/td>\s*<td[^>]*>([\s\S]*?)<\/td>/i);
       const cellHtml = emailCellMatch?.[1] || "";
-      if (!cellHtml) continue;
 
-      const ranked = extractRankedMunicipalEmails(
-        [{ url, title: municipalityName, html: cellHtml, text: "" }],
-        discoveredWeb,
-        excludeEmails,
-        reoonCacheMap
-      );
-      if (ranked.length > 0) {
+      if (cellHtml) {
+        const ranked = extractRankedMunicipalEmails(
+          [{ url, title: municipalityName, html: cellHtml, text: "" }],
+          discoveredWeb,
+          excludeEmails,
+          reoonCacheMap
+        );
+        if (ranked.length > 0) {
+          return {
+            email: ranked[0].email,
+            emailType: ranked[0].emailType,
+            websiteUrl: discoveredWeb,
+          };
+        }
+      }
+
+      if (discoveredWeb) {
         return {
-          email: ranked[0].email,
-          emailType: ranked[0].emailType,
+          email: null,
+          emailType: "urad",
           websiteUrl: discoveredWeb,
         };
       }
@@ -2052,44 +2077,236 @@ async function guessSlovakMunicipalWebsite(municipalityName: string): Promise<st
   const normalizedTarget = normalizeMunicipalityLookupKey(baseName);
   const candidates = Array.from(
     new Set([
-      `https://www.${compactSlug}.sk`,
       `https://www.obec${compactSlug}.sk`,
+      `https://www.${compactSlug}.sk`,
+      `https://obec${compactSlug}.sk`,
+      `https://${compactSlug}.sk`,
+      `https://www.obec-${hyphenSlug}.sk`,
       `https://www.${hyphenSlug}.sk`,
+      `https://www.mesto${compactSlug}.sk`,
       `https://www.${compactSlug}.dcom.sk`,
     ])
   );
 
-  for (const url of candidates) {
+  const probeCandidate = async (url: string): Promise<string> => {
     try {
       const res = await fetch(url, {
         headers: {
           "User-Agent":
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+          "Accept-Language": "sk-SK,sk;q=0.9",
         },
         redirect: "follow",
         signal: AbortSignal.timeout(3500),
       });
-      if (!res.ok) continue;
+      if (!res.ok) return "";
       const ct = (res.headers.get("content-type") || "").toLowerCase();
-      if (!ct.includes("html")) continue;
+      if (!ct.includes("html")) return "";
       const html = (await res.text()).slice(0, 6000);
       const titleMatch = html.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
-      const titleText = decodeHtmlEntities(titleMatch?.[1] || "")
+      const h1Match = html.match(/<h1[^>]*>([\s\S]*?)<\/h1>/i);
+      const titleNorm = decodeHtmlEntities(titleMatch?.[1] || "")
         .normalize("NFD")
         .replace(/[\u0300-\u036f]/g, "")
         .toLowerCase();
+      const bodyNorm = decodeHtmlEntities(
+        `${h1Match?.[1] || ""} ${html.slice(0, 3000)}`.replace(/<[^>]+>/g, " ")
+      )
+        .normalize("NFD")
+        .replace(/[\u0300-\u036f]/g, "")
+        .toLowerCase();
+      const muniKw = /(obec|mesto|ofici[aá]ln|samospr[aá]v|[uú]rad|starost)/i;
       if (
         normalizedTarget.length >= 3 &&
-        titleText.includes(normalizedTarget) &&
-        /(obec|mesto|ofici[aá]ln|samospr[aá]v|[uú]rad)/i.test(titleText)
+        ((titleNorm.includes(normalizedTarget) && muniKw.test(titleNorm)) ||
+          (bodyNorm.includes(normalizedTarget) && muniKw.test(bodyNorm)))
       ) {
         return res.url || url;
       }
+      return "";
     } catch {
-      // Ignore unreachable candidate
+      return "";
     }
+  };
+
+  for (let i = 0; i < candidates.length; i += 2) {
+    const chunk = candidates.slice(i, i + 2);
+    const results = await Promise.all(chunk.map((u) => probeCandidate(u)));
+    const hit = results.find(Boolean);
+    if (hit) return hit;
   }
   return "";
+}
+
+async function fetchWikipediaMunicipalWebsite(municipalityName: string): Promise<string> {
+  const baseName = stripDistrictParens(municipalityName)
+    .replace(/^(obec|mesto)\s+/i, "")
+    .trim();
+  if (!baseName || baseName.length < 2) return "";
+  const baseSlug = toAsciiSlug(baseName);
+  const compactSlug = baseSlug.replace(/-/g, "");
+
+  try {
+    const wikiUrl = `https://sk.wikipedia.org/w/api.php?action=query&generator=search&gsrsearch=${encodeURIComponent(
+      `${baseName} obec Slovensko`
+    )}&gsrlimit=2&prop=extlinks&format=json`;
+    const res = await fetch(wikiUrl, {
+      headers: {
+        "User-Agent": "FestivoOutreach/1.0 (https://festivo.sk)",
+      },
+      signal: AbortSignal.timeout(4500),
+    });
+    if (!res.ok) return "";
+    const json = (await res.json()) as {
+      query?: { pages?: Record<string, { extlinks?: Array<{ "*": string }> }> };
+    };
+    const pages = Object.values(json?.query?.pages || {});
+    const excludeHostRe =
+      /(wikipedia|wikimedia|freemap|e-obce|obce\.sk|statistics\.sk|susr|slovakregion|slov-lex|pamiatky|registerkultury|zbgis|civil\.gov|pravda\.sk|sme\.sk|aktuality|facebook|youtube|google|instagram)/i;
+    const candidates = pages
+      .flatMap((p) => (p.extlinks || []).map((e) => String(e?.["*"] || "").trim()))
+      .filter((u) => /^https?:\/\//i.test(u) && /\.sk(\/|$)|\.eu(\/|$)/i.test(u) && !excludeHostRe.test(u));
+
+    if (candidates.length === 0) return "";
+
+    candidates.sort((a, b) => {
+      const scoreUrl = (u: string) => {
+        try {
+          const host = new URL(u).hostname.toLowerCase();
+          let s = 0;
+          if (compactSlug && host.includes(compactSlug)) s += 50;
+          if (baseSlug && host.includes(baseSlug)) s += 30;
+          if (host.includes("obec") || host.includes("mesto")) s += 20;
+          if (u.startsWith("https://")) s += 5;
+          return s;
+        } catch {
+          return -10;
+        }
+      };
+      return scoreUrl(b) - scoreUrl(a);
+    });
+
+    const best = candidates[0];
+    const check = validatePublicTargetUrl(best);
+    return check.valid ? check.normalizedUrl : "";
+  } catch {
+    return "";
+  }
+}
+
+async function searchMunicipalityViaGoogleGrounding(
+  municipalityName: string,
+  excludeEmails: Set<string>,
+  reoonCacheMap: Record<string, ReoonCachedEntry>
+): Promise<{
+  websiteUrl: string;
+  email: string | null;
+  emailType: "starosta" | "urad";
+  phone: string;
+} | null> {
+  const geminiKey = (process.env.GEMINI_API_KEY || "").trim();
+  if (!geminiKey) return null;
+
+  const excludedList = Array.from(excludeEmails).slice(0, 5);
+  const prompt = `Vyhľadaj na Google oficiálnu webstránku a aktuálny kontaktný e-mail starostu alebo obecného úradu pre slovenskú obec/mesto: "${municipalityName}".
+Hľadaj napríklad: "${municipalityName}" starosta OR "obecný úrad" kontakt email.
+Pravidlá:
+- Uprednostni priamy e-mail starostu/primátora (napr. starosta@...), inak oficiálny e-mail obecného úradu (napr. obec@..., info@obec...) na vlastnej doméne obce.
+- Nikdy si e-mail nevymýšľaj! Ak ho vo výsledkoch Google nenájdeš, vráť null.
+- Ignoruj tieto vylúčené/neplatné adresy: ${excludedList.length > 0 ? excludedList.join(", ") : "žiadne"}.
+- Vráť IBA čistý JSON objekt bez ďalšieho textu v tomto tvare:
+{"websiteUrl": "https://... alebo prázdny reťazec", "email": "adresa@... alebo null", "emailType": "starosta" | "urad", "phone": "číslo alebo prázdny reťazec"}`;
+
+  const models = ["gemini-2.5-flash", "gemini-2.0-flash"];
+  for (const model of models) {
+    try {
+      const res = await fetch(
+        `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(
+          geminiKey
+        )}`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            contents: [{ parts: [{ text: prompt }] }],
+            tools: [{ google_search: {} }],
+            generationConfig: {
+              temperature: 0.1,
+            },
+          }),
+          signal: AbortSignal.timeout(10000),
+        }
+      );
+      if (!res.ok) continue;
+      const json = (await res.json()) as {
+        candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+      };
+      const rawText = (json.candidates?.[0]?.content?.parts || [])
+        .map((p) => p.text || "")
+        .join("\n")
+        .trim();
+      const jsonMatch = rawText.match(/\{[\s\S]*\}/);
+      if (!jsonMatch) continue;
+
+      const parsed = JSON.parse(jsonMatch[0]) as {
+        websiteUrl?: string | null;
+        email?: string | null;
+        emailType?: string;
+        phone?: string | null;
+      };
+
+      let websiteUrl = "";
+      const rawWeb = String(parsed.websiteUrl || "").trim();
+      if (
+        rawWeb &&
+        !/(e-obce\.sk|obce\.sk|facebook\.com|wikipedia\.org|zlatestranky|finstat|azet\.sk|zoznam\.sk)/i.test(
+          rawWeb
+        )
+      ) {
+        const wCheck = validatePublicTargetUrl(rawWeb);
+        if (wCheck.valid) websiteUrl = wCheck.normalizedUrl;
+      }
+
+      let validEmail: string | null = null;
+      const rawEmail = String(parsed.email || "").trim().toLowerCase();
+      if (rawEmail && rawEmail !== "null") {
+        const em = repairTruncatedMunicipalEmail(rawEmail)
+          .replace(/^[.,;:'"<>()[\]]+|[.,;:'"<>()[\]]+$/g, "")
+          .trim()
+          .toLowerCase();
+        const cached = reoonCacheMap[em];
+        if (
+          em &&
+          isValidEmail(em) &&
+          !IGNORED_VENDOR_EMAIL_DOMAINS.test(em) &&
+          !NON_LEADERSHIP_LOCAL_RE.test(em) &&
+          !isBlockedFunctionalRecipient(em).blocked &&
+          !excludeEmails.has(em) &&
+          (!cached || !isReoonHardRejectedStatus(cached.status))
+        ) {
+          validEmail = em;
+        }
+      }
+
+      if (!websiteUrl && !validEmail) return null;
+
+      const emailType: "starosta" | "urad" =
+        parsed.emailType === "starosta" ||
+        (validEmail !== null && /^(starosta|starostka|primator|primatorka)/i.test(validEmail))
+          ? "starosta"
+          : "urad";
+
+      return {
+        websiteUrl,
+        email: validEmail,
+        emailType,
+        phone: String(parsed.phone || "").trim(),
+      };
+    } catch {
+      // Try next Gemini model
+    }
+  }
+  return null;
 }
 
 export async function harvestMunicipalContactsFromUrls(
@@ -2277,7 +2494,7 @@ export async function harvestMissingAndBrokenMunicipalitiesBatch(options?: {
   }
 
   const coverage = computeCatalogCoverage(state);
-  const batchLimit = Math.max(1, Math.min(25, Number(options?.batchSize || 18) || 18));
+  const batchLimit = Math.max(1, Math.min(25, Number(options?.batchSize || 12) || 12));
   const batchItems = coverage.remainingQueue.slice(0, batchLimit);
 
   if (batchItems.length === 0) {
@@ -2311,7 +2528,7 @@ export async function harvestMissingAndBrokenMunicipalitiesBatch(options?: {
 
   const outcomes: HarvestOutcome[] = new Array(batchItems.length);
   let cursor = 0;
-  const CONCURRENCY = Math.min(6, batchItems.length);
+  const CONCURRENCY = Math.min(5, batchItems.length);
 
   const worker = async () => {
     while (true) {
@@ -2322,112 +2539,140 @@ export async function harvestMissingAndBrokenMunicipalitiesBatch(options?: {
       const municipalityName =
         item.kind === "REPAIR" ? item.contact.municipalityName : item.catalogItem.municipalityName;
       let websiteUrl =
-        (item.kind === "REPAIR"
+        item.kind === "REPAIR"
           ? item.contact.websiteUrl || item.catalogItem?.websiteUrl || ""
-          : item.catalogItem.websiteUrl || "");
+          : item.catalogItem.websiteUrl || "";
 
       const excludeEmails = new Set<string>();
       if (item.kind === "REPAIR" && item.contact.email) {
         excludeEmails.add(item.contact.email.toLowerCase().trim());
       }
 
-      let found: HarvestOutcome["found"] = null;
+      const triedOrigins = new Set<string>();
+      const getOriginKey = (u: string): string => {
+        try {
+          return new URL(u).origin.replace(/^https?:\/\/www\./i, "https://").toLowerCase();
+        } catch {
+          return u.trim().toLowerCase();
+        }
+      };
 
-      try {
-        if (!websiteUrl) {
-          websiteUrl = await guessSlovakMunicipalWebsite(municipalityName);
+      const crawlWebsiteForEmail = async (
+        targetUrl: string
+      ): Promise<HarvestOutcome["found"]> => {
+        const cleanTarget = String(targetUrl || "").trim();
+        if (!cleanTarget) return null;
+        const originKey = getOriginKey(cleanTarget);
+        if (triedOrigins.has(originKey)) return null;
+        triedOrigins.add(originKey);
+
+        const check = validatePublicTargetUrl(cleanTarget);
+        if (!check.valid) return null;
+
+        // concurrency: 1 zabraňuje anti-burst blokáciám na Webygroup / Lego2 obecných portáloch
+        const crawl = await crawlMunicipalWebsite(check.normalizedUrl, {
+          maxPages: 6,
+          maxDocs: 0,
+          focusMode: "contacts",
+          concurrency: 1,
+          timeBudgetMs: 11000,
+        });
+        if (!crawl.reachable || crawl.pages.length === 0) return null;
+
+        const effectiveUrl = crawl.rootUrl || cleanTarget;
+        triedOrigins.add(getOriginKey(effectiveUrl));
+
+        const ranked = extractRankedMunicipalEmails(
+          crawl.pages,
+          effectiveUrl,
+          excludeEmails,
+          reoonCacheMap
+        );
+        if (ranked.length > 0) {
+          let phone = "";
+          for (const pg of crawl.pages) {
+            const tm = pg.text.match(/(\+421|0)\s*\d{2,3}[\s/-]?\d{3}[\s/-]?\d{3}/);
+            if (tm) {
+              phone = tm[0].trim();
+              break;
+            }
+          }
+          return {
+            email: ranked[0].email,
+            emailType: ranked[0].emailType,
+            websiteUrl: effectiveUrl,
+            phone,
+            source: "web",
+          };
         }
 
-        if (websiteUrl) {
-          const check = validatePublicTargetUrl(websiteUrl);
-          if (check.valid) {
-            const crawl = await crawlMunicipalWebsite(check.normalizedUrl, {
-              maxPages: 6,
-              maxDocs: 0,
-              focusMode: "contacts",
-            });
-            if (crawl.reachable && crawl.pages.length > 0) {
-              websiteUrl = crawl.rootUrl || websiteUrl;
-              const ranked = extractRankedMunicipalEmails(
-                crawl.pages,
-                websiteUrl,
+        // Sekvenčné skúšanie najčastejších podstránok (bez paralelného burstu)
+        let origin = "";
+        try {
+          origin = new URL(effectiveUrl).origin;
+        } catch {
+          origin = "";
+        }
+        if (origin) {
+          const directPaths = [
+            "/obec/samosprava/",
+            "/starosta",
+            "/kontakt",
+            "/kontakty",
+            "/obecny-urad",
+            "/starosta-obce",
+            "/vedenie-obce",
+          ];
+          for (const p of directPaths) {
+            const subUrl = `${origin}${p}`;
+            try {
+              const r = await fetch(subUrl, {
+                headers: {
+                  "User-Agent":
+                    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+                  "Accept-Language": "sk-SK,sk;q=0.9",
+                },
+                signal: AbortSignal.timeout(3000),
+              });
+              if (!r.ok) continue;
+              const ct = (r.headers.get("content-type") || "").toLowerCase();
+              if (!ct.includes("html")) continue;
+              const html = await r.text();
+              if (html.length <= 200) continue;
+              const extraRanked = extractRankedMunicipalEmails(
+                [{ url: r.url || subUrl, title: municipalityName, html, text: "" }],
+                effectiveUrl,
                 excludeEmails,
                 reoonCacheMap
               );
-              if (ranked.length > 0) {
-                let phone = "";
-                for (const pg of crawl.pages) {
-                  const tm = pg.text.match(/(\+421|0)\s*\d{2,3}[\s/-]?\d{3}[\s/-]?\d{3}/);
-                  if (tm) {
-                    phone = tm[0].trim();
-                    break;
-                  }
-                }
-                found = {
-                  email: ranked[0].email,
-                  emailType: ranked[0].emailType,
-                  websiteUrl,
-                  phone,
-                  source: "web",
+              if (extraRanked.length > 0) {
+                return {
+                  email: extraRanked[0].email,
+                  emailType: extraRanked[0].emailType,
+                  websiteUrl: effectiveUrl,
+                  phone: "",
+                  source: "web-subpage",
                 };
-              } else {
-                // Priame preskúšanie najčastejších podstránok (ak sú odkazy skryté v JS menu)
-                let origin = "";
-                try {
-                  origin = new URL(websiteUrl).origin;
-                } catch {
-                  origin = "";
-                }
-                if (origin) {
-                  const directPaths = ["/kontakt", "/kontakty", "/obecny-urad", "/starosta-obce"];
-                  const extraPages: Array<{ url: string; title: string; html: string; text: string }> = [];
-                  await Promise.all(
-                    directPaths.map(async (p) => {
-                      const targetUrl = `${origin}${p}`;
-                      try {
-                        const r = await fetch(targetUrl, {
-                          headers: {
-                            "User-Agent":
-                              "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
-                            "Accept-Language": "sk-SK,sk;q=0.9",
-                          },
-                          signal: AbortSignal.timeout(3500),
-                        });
-                        if (!r.ok) return;
-                        const ct = (r.headers.get("content-type") || "").toLowerCase();
-                        if (!ct.includes("html")) return;
-                        const html = await r.text();
-                        if (html.length > 200) {
-                          extraPages.push({ url: r.url || targetUrl, title: municipalityName, html, text: "" });
-                        }
-                      } catch {
-                        // ignore unreachable subpage
-                      }
-                    })
-                  );
-                  if (extraPages.length > 0) {
-                    const extraRanked = extractRankedMunicipalEmails(
-                      extraPages,
-                      websiteUrl,
-                      excludeEmails,
-                      reoonCacheMap
-                    );
-                    if (extraRanked.length > 0) {
-                      found = {
-                        email: extraRanked[0].email,
-                        emailType: extraRanked[0].emailType,
-                        websiteUrl,
-                        phone: "",
-                        source: "web-subpage",
-                      };
-                    }
-                  }
-                }
               }
+            } catch {
+              // ignore unreachable subpage
             }
           }
         }
+        return null;
+      };
 
+      let found: HarvestOutcome["found"] = null;
+      let eObceFallback: { email: string | null; emailType: "starosta" | "urad"; websiteUrl: string } | null = null;
+
+      try {
+        // Krok 1: Crawl známej oficiálnej stránky obce
+        if (websiteUrl) {
+          found = await crawlWebsiteForEmail(websiteUrl);
+          if (found?.websiteUrl) websiteUrl = found.websiteUrl;
+        }
+
+        // Krok 2: Objavenie oficiálneho webu (e-obce.sk -> uhádnutie domény -> Wikipedia SR) + jeho crawl
         if (!found) {
           const dirHit = await fetchEObceDirectoryContact(
             municipalityName,
@@ -2435,14 +2680,80 @@ export async function harvestMissingAndBrokenMunicipalitiesBatch(options?: {
             reoonCacheMap
           );
           if (dirHit) {
-            found = {
-              email: dirHit.email,
-              emailType: dirHit.emailType,
-              websiteUrl: dirHit.websiteUrl || websiteUrl,
-              phone: "",
-              source: "e-obce.sk",
-            };
+            eObceFallback = dirHit;
+            if (dirHit.websiteUrl) {
+              const crawledDirWeb = await crawlWebsiteForEmail(dirHit.websiteUrl);
+              if (crawledDirWeb) {
+                found = crawledDirWeb;
+              } else if (!websiteUrl) {
+                websiteUrl = dirHit.websiteUrl;
+              }
+            }
           }
+        }
+
+        if (!found) {
+          const guessedUrl = await guessSlovakMunicipalWebsite(municipalityName);
+          if (guessedUrl) {
+            const crawledGuess = await crawlWebsiteForEmail(guessedUrl);
+            if (crawledGuess) {
+              found = crawledGuess;
+            } else if (!websiteUrl) {
+              websiteUrl = guessedUrl;
+            }
+          }
+        }
+
+        if (!found) {
+          const wikiUrl = await fetchWikipediaMunicipalWebsite(municipalityName);
+          if (wikiUrl) {
+            const crawledWiki = await crawlWebsiteForEmail(wikiUrl);
+            if (crawledWiki) {
+              found = crawledWiki;
+            } else if (!websiteUrl) {
+              websiteUrl = wikiUrl;
+            }
+          }
+        }
+
+        // Krok 3: Skutočné Google vyhľadávanie cez Gemini Grounding
+        if (!found) {
+          const gHit = await searchMunicipalityViaGoogleGrounding(
+            municipalityName,
+            excludeEmails,
+            reoonCacheMap
+          );
+          if (gHit) {
+            if (gHit.websiteUrl) {
+              const crawledGoogleWeb = await crawlWebsiteForEmail(gHit.websiteUrl);
+              if (crawledGoogleWeb) {
+                found = crawledGoogleWeb;
+                if (!found.phone && gHit.phone) found.phone = gHit.phone;
+              } else if (!websiteUrl) {
+                websiteUrl = gHit.websiteUrl;
+              }
+            }
+            if (!found && gHit.email) {
+              found = {
+                email: gHit.email,
+                emailType: gHit.emailType,
+                websiteUrl: gHit.websiteUrl || websiteUrl,
+                phone: gHit.phone,
+                source: "google-search",
+              };
+            }
+          }
+        }
+
+        // Krok 4: Záložný fallback (e-obce.sk e-mail -> pôvodný Excel e-mail)
+        if (!found && eObceFallback?.email) {
+          found = {
+            email: eObceFallback.email,
+            emailType: eObceFallback.emailType,
+            websiteUrl: eObceFallback.websiteUrl || websiteUrl,
+            phone: "",
+            source: "e-obce.sk",
+          };
         }
 
         if (

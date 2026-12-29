@@ -676,7 +676,7 @@ export default function StudioOutreachPanel() {
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
             action: "HARVEST_MISSING_BATCH",
-            batchSize: 18,
+            batchSize: 12,
             resetAttempted: firstCall && resetAttempted,
           }),
         });
@@ -1872,10 +1872,17 @@ export default function StudioOutreachPanel() {
                 </div>
 
                 <p className="text-[11px] text-slate-400 leading-relaxed">
-                  Automat prejde oficiálne weby chýbajúcich obcí zo{" "}
-                  <code>zoznam_obci_sr_a_z.xlsx</code> + všetky bounced / Reoonom zamietnuté
-                  kontakty. Dekóduje aj skryté e-maily (Cloudflare, HTML entity, JS reťazce) a pri
-                  neúspechu siahne na <code>e-obce.sk</code>.
+                  Automat šetrne prejde oficiálne weby chýbajúcich obcí zo{" "}
+                  <code>zoznam_obci_sr_a_z.xlsx</code> + všetky bounced / Reoonom zamietnuté /
+                  unknown kontakty (bez blokácií Webygroup). Dekóduje skryté e-maily (Cloudflare,
+                  HTML entity, JS reťazce), hľadá oficiálny web cez <code>e-obce.sk</code> a{" "}
+                  <code>Wikipedia SR</code> a pri neúspechu spustí dohľadanie cez{" "}
+                  <strong>Google Search</strong>.{" "}
+                  {data.catalogStats.googleSearchEnabled && (
+                    <span className="inline-flex items-center px-1.5 py-0.5 ml-1 rounded-md bg-teal-500/20 border border-teal-500/40 text-teal-200 font-semibold text-[10px]">
+                      🔍 Google Search AI aktívny
+                    </span>
+                  )}
                 </p>
 
                 {data.contacts.length < 1000 && (
