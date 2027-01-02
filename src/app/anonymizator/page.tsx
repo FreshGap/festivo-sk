@@ -175,7 +175,7 @@ export default function AnonymizatorPortalPage() {
       <header className="border-b border-slate-200 bg-white/90 backdrop-blur">
         <div className="max-w-6xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between">
           <Link href="/" className="flex items-center gap-3">
-            <img src="/festivo-logo-dark.svg" alt="FESTIVO.SK" className="h-8 w-auto" />
+            <img src="/festivo-logo-light.svg" alt="FESTIVO.SK" className="h-10 w-auto object-contain" />
           </Link>
           <Link
             href="/"

@@ -623,9 +623,9 @@ export default function GdprAnonymizerWorkspace({
           <div className="flex items-center gap-4 min-w-0">
             <Link href="/" className="shrink-0">
               <img
-                src="/festivo-logo-dark.svg"
+                src="/festivo-logo-light.svg"
                 alt="FESTIVO.SK"
-                className="h-8 w-auto"
+                className="h-10 w-auto object-contain"
               />
             </Link>
             <div className="hidden sm:block h-6 w-px bg-slate-200" />
