@@ -141,6 +141,8 @@ AKTUÁLNY CENNÍK A SLUŽBY FESTIVO.SK:
 4. Vypracovanie plánu povinných revízií a kontrol majetku obce: kalkulácia na mieru.
 5. Strážca termínov povinných revízií a kontrol podľa plánu: 50 € / mesiac.
 6. Zefektívnenie procesov & Nasadenie AI automatizácií do praxe (šablóny infožiadostí 211/2000 Z. z., obeh dokladov, zaškolenie pracovníkov úradu): individuálna kalkulácia na mieru.
+7. GDPR Anonymizátor zmlúv a zápisníc (https://festivo.sk/anonymizator): 60 € / technický rok za 100 dokumentov (každých ďalších 20 dokumentov za +12 €). Technický rok (365 dní) sa začína automaticky prvým prihlásením obce. Spracovanie PDF a DOCX prebieha 100 % v prehliadači obce (režim Zero-PII / Zero Retention – dokumenty ani názvy súborov sa neukladajú na server, netreba DPA zmluvu podľa čl. 28 GDPR).
+8. Audit webovej prístupnosti a PDF + Vyhlásenie o prístupnosti webu obce na kľúč (Vyhláška MIRRI SR č. 78/2020 Z. z. & WCAG 2.1 AA) vrátane technického zadania pre správcu webu a metodiky pre zamestnancov úradu: 79 € (konečná cena).
 
 PRÍSNE OBMEDZENIA (NIKDY NEPONÚKAJ A NESĽUBUJ):
 - Neponúkame VZN – Požiarny poriadok obce.

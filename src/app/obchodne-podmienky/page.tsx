@@ -142,6 +142,25 @@ export default function ObchodnePodmienkyPage() {
               </li>
               <li>
                 <strong>
+                  GDPR Anonymizátor zmlúv a zápisníc (festivo.sk/anonymizator):
+                </strong>{" "}
+                klientsky webový nástroj určený na automatizovanú detekciu a nenávratné začiernenie
+                osobných údajov fyzických osôb v dokumentoch vo formáte PDF a DOCX pred ich
+                zverejnením (vrátane funkcie ručného „Čierneho štetca“ na zakrytie vlastnoručných
+                podpisov alebo textu na obrázkových skenoch a odstránenia skrytých metadát súboru).
+              </li>
+              <li>
+                <strong>
+                  Audit webovej prístupnosti a PDF dokumentov (Vyhláška MIRRI SR č. 78/2020 Z. z.
+                  &amp; WCAG 2.1 AA) a Vyhlásenie o prístupnosti na kľúč:
+                </strong>{" "}
+                technicko-metodická kontrola webového sídla obce a vzorky zverejnených PDF príloh,
+                vypracovanie zoznamu technických úloh pre správcu webu a príprava štandardizovaného
+                Vyhlásenia o prístupnosti vrátane interného metodického pokynu pre zamestnancov
+                úradu.
+              </li>
+              <li>
+                <strong>
                   Plán povinných revízií a kontrol majetku obce, Strážca termínov revízií a AI
                   automatizácia procesov:
                 </strong>{" "}
@@ -150,16 +169,32 @@ export default function ObchodnePodmienkyPage() {
                 zefektívnenie administratívnych procesov pomocou AI.
               </li>
             </ul>
-            <div className="p-4 rounded-2xl bg-slate-50 border border-slate-200 text-xs text-slate-700">
-              <strong>Výslovné legislatívne vymedzenie charakteru služieb:</strong> Služby a výstupy
-              Poskytovateľa majú charakter odborného ekonomického, účtovno-metodického,
-              administratívno-procesného a IT poradenstva. Výstupy z AI Diagnostiky a návrhy
-              dokumentov <strong>nenahrádzajú štatutárny audit účtovnej závierky</strong> podľa
-              zákona č. 423/2015 Z. z. o štatutárnom audite ani{" "}
-              <strong>poskytovanie právnych služieb (advokáciu)</strong> podľa zákona č. 586/2003
-              Z. z. o advokácii. Finálne pripomienkovanie, schválenie a vydanie VZN alebo interného
-              predpisu patrí do výlučnej zákonnej právomoci príslušných orgánov obce (starosta obce
-              a obecné zastupiteľstvo).
+            <div className="p-4 rounded-2xl bg-slate-50 border border-slate-200 text-xs text-slate-700 space-y-2">
+              <p>
+                <strong>Výslovné legislatívne vymedzenie charakteru služieb:</strong> Služby a
+                výstupy Poskytovateľa majú charakter odborného ekonomického, účtovno-metodického,
+                administratívno-procesného a IT poradenstva. Výstupy z AI Diagnostiky a návrhy
+                dokumentov <strong>nenahrádzajú štatutárny audit účtovnej závierky</strong> podľa
+                zákona č. 423/2015 Z. z. o štatutárnom audite ani{" "}
+                <strong>poskytovanie právnych služieb (advokáciu)</strong> podľa zákona č. 586/2003
+                Z. z. o advokácii. Finálne pripomienkovanie, schválenie a vydanie VZN alebo interného
+                predpisu patrí do výlučnej zákonnej právomoci príslušných orgánov obce (starosta
+                obce a obecné zastupiteľstvo). Rovnako Audit webovej prístupnosti predstavuje
+                technicko-metodické posúdenie a nenahrádza úradný dohľad ani vynucovacie konanie
+                MIRRI SR podľa zákona č. 95/2019 Z. z. o informačných technológiách verejnej správy.
+              </p>
+              <p>
+                <strong>Zodpovednosť za finálnu vizuálnu kontrolu pred zverejnením:</strong>{" "}
+                Nástroj <strong>GDPR Anonymizátor</strong> slúži ako automatizovaná technická
+                pomôcka. Za <strong>konečnú vizuálnu kontrolu dokumentu pred jeho zverejnením</strong>{" "}
+                na webovom sídle alebo úradnej tabuli (najmä za overenie označených údajov a za
+                prípadné ručné zakrytie vlastnoručných podpisov alebo textu na naskenovaných
+                obrázkových PDF dokumentoch bez textovej vrstvy prostredníctvom nástroja „Čierny
+                štetec“) zodpovedá výlučne oprávnený zamestnanec Objednávateľa ako zákonného
+                prevádzkovateľa zverejňovaných dokumentov. Poskytovateľ nezodpovedá za únik
+                osobných údajov spôsobený manuálnym odznačením detegovaného údaja alebo opomenutím
+                vizuálnej kontroly zo strany Objednávateľa.
+              </p>
             </div>
           </section>
 
@@ -204,7 +239,7 @@ export default function ObchodnePodmienkyPage() {
             </p>
             <div className="space-y-2 pt-1">
               <p>
-                3. <strong>Prehľad aktuálneho cenníka jednorazových a mesačných služieb (konečné ceny):</strong>
+                3. <strong>Prehľad aktuálneho cenníka jednorazových, ročných a mesačných služieb (konečné ceny):</strong>
               </p>
               <div className="overflow-x-auto rounded-2xl border border-slate-200">
                 <table className="w-full text-left border-collapse text-xs sm:text-sm">
@@ -232,6 +267,30 @@ export default function ObchodnePodmienkyPage() {
                       </td>
                       <td className="px-4 py-2.5 text-right font-extrabold text-slate-900 whitespace-nowrap">
                         50 €
+                      </td>
+                    </tr>
+                    <tr className="bg-slate-50/70">
+                      <td className="px-4 py-2.5">
+                        <strong>
+                          Audit webovej prístupnosti a PDF + Vyhlásenie o prístupnosti webu obce
+                          (Vyhláška MIRRI č. 78/2020 Z. z. &amp; WCAG 2.1 AA) + metodika
+                        </strong>
+                      </td>
+                      <td className="px-4 py-2.5 text-right font-extrabold text-slate-900 whitespace-nowrap">
+                        79 €
+                      </td>
+                    </tr>
+                    <tr>
+                      <td className="px-4 py-2.5">
+                        <strong>
+                          GDPR Anonymizátor zmlúv a zápisníc – Ročný balík (100 dok. / technický rok)
+                        </strong>{" "}
+                        <span className="text-slate-500">
+                          (každých ďalších 20 dokumentov: +12 €)
+                        </span>
+                      </td>
+                      <td className="px-4 py-2.5 text-right font-extrabold text-teal-800 whitespace-nowrap">
+                        60 € / rok
                       </td>
                     </tr>
                     <tr className="bg-slate-50/70">
@@ -330,17 +389,35 @@ export default function ObchodnePodmienkyPage() {
               </div>
             </div>
             <p>
-              4. <strong>Mesačná služba – Strážca termínov povinných revízií a kontrol podľa plánu (50 € / mesiac):</strong>{" "}
+              4. <strong>Pravidlá ročného balíka GDPR Anonymizátora (60 € / technický rok):</strong>{" "}
+              Ročný poplatok <strong>60 €</strong> oprávňuje Objednávateľa spracovať až{" "}
+              <strong>100 dokumentov</strong> počas jedného <strong>technického roka</strong>{" "}
+              (365 po sebe idúcich dní, v prestupnom roku 366 dní – napríklad od 11. 3. do 10. 3.
+              nasledujúceho roka). Technický rok sa automaticky začína v deň{" "}
+              <strong>prvého prihlásenia Objednávateľa</strong> do portálu{" "}
+              <strong>festivo.sk/anonymizator</strong>. V prípade potreby si môže Objednávateľ
+              kedykoľvek doobjednať rozširujúci balík{" "}
+              <strong>+20 dokumentov za 12 €</strong>. Export PDF aj DOCX v rámci jednej otvorenej
+              relácie toho istého dokumentu odpočíta iba <strong>1 kredit</strong>. Nevyčerpané
+              základné kredity zo 100-dokumentového ročného limitu zanikajú uplynutím príslušného
+              technického roka; po úhrade obnovovacej faktúry na ďalší technický rok sa obci
+              aktivuje nový limit 100 dokumentov (prípadné nevyčerpané dokúpené kredity z balíkov
+              +20 dokumentov sa prenášajú ďalej).
+            </p>
+            <p>
+              5. <strong>Mesačná služba – Strážca termínov povinných revízií a kontrol podľa plánu (50 € / mesiac):</strong>{" "}
               Zahŕňa priebežné digitálne sledovanie termínov povinných revízií a kontrol majetku
               obce a zasielanie včasných upozornení podľa vypracovaného plánu revízií. Úvodné
               vypracovanie samotného plánu povinných revízií a kontrol sa oceňuje individuálne na
               mieru podľa rozsahu majetku obce.
             </p>
             <p>
-              5. <strong>Fakturácia a splatnosť:</strong> Úhrada prebieha bezhotovostným prevodom na
-              základe faktúry vystavenej Poskytovateľom po dodaní výstupu (alebo mesačne pri
-              mesačnej službe Strážca termínov revízií). Štandardná splatnosť faktúr pre samosprávy
-              je <strong>14 dní</strong> odo dňa doručenia (po dohode s obcou je možné splatnosť
+              6. <strong>Fakturácia a splatnosť:</strong> Úhrada prebieha bezhotovostným prevodom na
+              základe faktúry vystavenej Poskytovateľom po dodaní výstupu, pri ročnom balíku služby{" "}
+              <strong>GDPR Anonymizátor</strong> a dokúpených balíkoch kreditov pri aktivácii /
+              obnove predplatného na ďalší technický rok, alebo mesačne pri mesačnej službe Strážca
+              termínov revízií. Štandardná splatnosť faktúr pre samosprávy je{" "}
+              <strong>14 dní</strong> odo dňa doručenia (po dohode s obcou je možné splatnosť
               predĺžiť na 30 dní). Objednávateľ je oprávnený zverejniť objednávku, zmluvu a faktúru
               v súlade s § 5a a § 5b zákona č. 211/2000 Z. z.
             </p>
@@ -359,9 +436,16 @@ export default function ObchodnePodmienkyPage() {
             </p>
             <ul className="list-disc pl-6 space-y-1">
               <li>
-                <strong>Diagnostiky:</strong> GDPR AI Diagnostika webu a zverejnených dokumentov
-                (50 €, bez nálezu 0 €) a AI Diagnostika webu, zverejnených povinných dokumentov
-                (50 €).
+                <strong>Diagnostiky a audity:</strong> GDPR AI Diagnostika webu a zverejnených
+                dokumentov (50 €, bez nálezu 0 €), AI Diagnostika webu, zverejnených povinných
+                dokumentov (50 €) a Audit webovej prístupnosti a PDF + Vyhlásenie o prístupnosti s
+                metodikou podľa vyhlášky MIRRI SR č. 78/2020 Z. z. &amp; WCAG 2.1 AA (79 €).
+              </li>
+              <li>
+                <strong>GDPR Anonymizátor zmlúv a zápisníc (60 € / rok):</strong> dodanie
+                elektronického prístupového odkazu <strong>festivo.sk/anonymizator</strong> a
+                unikátneho prístupového kódu obce (vo formáte <code>FST-XXXX-XXXX</code>) e-mailom
+                na oficiálnu adresu obce.
               </li>
               <li>
                 <strong>VZN, smernice, poriadky a strategické plány na mieru:</strong> dodanie
@@ -393,6 +477,20 @@ export default function ObchodnePodmienkyPage() {
               služobný e-mail, telefón) výlučne na účely plnenia zmluvy, komunikácie a fakturácie v
               súlade s Nariadením (EÚ) 2016/679 (GDPR) a zákonom č. 18/2018 Z. z. o ochrane osobných
               údajov.
+            </p>
+            <p>
+              3. <strong>Režim Zero-PII / Zero Retention pri službe GDPR Anonymizátor:</strong>{" "}
+              Celé načítanie, analýza a anonymizácia dokumentov (PDF a DOCX) v službe{" "}
+              <strong>festivo.sk/anonymizator</strong> prebieha{" "}
+              <strong>100 % lokálne vo webovom prehliadači na zariadení Objednávateľa</strong>. Na
+              servery ani do databázy Poskytovateľa (Basha s.r.o.) sa nikdy neodosielajú ani
+              neukladajú samotné dokumenty, ich obsah, osobné údaje občanov ani názvy súborov –
+              eviduje sa výlučne anonymný technický záznam o odpočítaní kreditu obce (dátum, formát,
+              počet strán, počet začiernených polí a zdroj kreditu). Poskytovateľ teda pri
+              prevádzke GDPR Anonymizátora{" "}
+              <strong>nespracúva žiadne osobné údaje občanov</strong> a nevystupuje v postavení
+              sprostredkovateľa podľa článku 28 GDPR (pre používanie GDPR Anonymizátora nie je
+              potrebné uzatvárať sprostredkovateľskú zmluvu / DPA).
             </p>
           </section>
 

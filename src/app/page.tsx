@@ -2,6 +2,7 @@
 
 import React, { useState } from "react";
 import Link from "next/link";
+import { DEFAULT_ANONYMIZER_PLAN, formatEur } from "@/lib/anonymizerConfig";
 
 interface ServiceItem {
   id: string;
@@ -191,6 +192,34 @@ const ALL_PRICED_DOCUMENTS: PricedDocumentItem[] = PRICED_DOCUMENT_TIERS.flatMap
 );
 
 const SERVICE_CATALOG: ServiceItem[] = [
+  {
+    id: "gdpr-anonymizator",
+    pillar: "digital",
+    title: `GDPR Anonymizátor zmlúv a zápisníc – Ročný balík (${DEFAULT_ANONYMIZER_PLAN.annualLimit} dok./rok)`,
+    subtitle: `${formatEur(DEFAULT_ANONYMIZER_PLAN.annualPriceEur)} / technický rok (${DEFAULT_ANONYMIZER_PLAN.annualLimit} dokumentov), ďalších ${DEFAULT_ANONYMIZER_PLAN.extraPackDocs} dok. za ${formatEur(DEFAULT_ANONYMIZER_PLAN.extraPackPriceEur)}. 100 % Zero-PII v prehliadači.`,
+    price: DEFAULT_ANONYMIZER_PLAN.annualPriceEur,
+    isMonthly: false,
+    deliverables: [
+      `Technický rok (365 dní od prvého prihlásenia): ${DEFAULT_ANONYMIZER_PLAN.annualLimit} dokumentov za ${formatEur(DEFAULT_ANONYMIZER_PLAN.annualPriceEur)} (konečná cena), doobjednávka +${DEFAULT_ANONYMIZER_PLAN.extraPackDocs} dok. za ${formatEur(DEFAULT_ANONYMIZER_PLAN.extraPackPriceEur)}`,
+      "Automatické označenie RČ, OP, pasu/VP, súkromného IBAN-u, adries, kontaktov FO a údajov podľa čl. 9 GDPR + ručný Čierny štetec na podpisy",
+      "Prísne Zero-PII / Zero Retention: dokumenty, osobné údaje ani názvy súborov sa nikdy neodosielajú ani neukladajú na server",
+      "Vlastný prístupový odkaz festivo.sk/anonymizator a samostatné počítadlo limitu pre každú obec",
+    ],
+  },
+  {
+    id: "wcag-audit-pristupnosti",
+    pillar: "gov",
+    title: "Audit webovej prístupnosti a PDF + Vyhlásenie o prístupnosti na kľúč (MIRRI 78/2020 & WCAG 2.1 AA)",
+    subtitle:
+      "Kompletný balík: kontrola webu a PDF príloh + zadanie pre webmastra + hotové Vyhlásenie o prístupnosti (PDF/DOCX/HTML) a metodika pre úrad",
+    price: 79,
+    deliverables: [
+      "Overenie platnosti Vyhlásenia o prístupnosti (kontrola MIRRI SR namiesto neplatného ÚPVII, spätná väzba, aktuálnosť)",
+      "Kontrola WCAG 2.1 AA bariér (alt texty, jazyk stránky, mobilný zoom, nadpisy, popisky formulárov, prázdne odkazy) a test vzorky PDF (textové vs. slepé skeny)",
+      "Vypracovanie kompletného zákonného Vyhlásenia o prístupnosti (PDF, DOCX + HTML kód na web) a interného metodického pokynu pre zamestnancov úradu",
+      "PDF Report + hotový technický zoznam úloh pre správcu webu (webmastra)",
+    ],
+  },
   {
     id: "gdpr-ai-diagnostika",
     pillar: "gov",
@@ -560,6 +589,9 @@ export default function FestivoHomePage() {
             <a href="#kalkulacka" className="hover:text-teal-600 transition">
               AI Kalkulačka &amp; VO
             </a>
+            <Link href="/anonymizator" className="hover:text-teal-600 transition">
+              GDPR Anonymizátor
+            </Link>
             <Link href="/obchodne-podmienky" className="hover:text-teal-600 transition">
               Obchodné podmienky
             </Link>

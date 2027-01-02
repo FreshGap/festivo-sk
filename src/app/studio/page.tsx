@@ -5,6 +5,8 @@ import Link from "next/link";
 import StudioOutreachPanel from "@/components/StudioOutreachPanel";
 import StudioInboxPanel from "@/components/StudioInboxPanel";
 import StudioSecurityModal from "@/components/StudioSecurityModal";
+import StudioAnonymizerPanel from "@/components/StudioAnonymizerPanel";
+import StudioAccessibilityPanel from "@/components/StudioAccessibilityPanel";
 import {
   ChecklistItemStatus,
   LEGISLATION_LAST_REVIEWED,
@@ -114,7 +116,7 @@ export default function FestivoStudioPage() {
   const [showSecurityModal, setShowSecurityModal] = useState(false);
 
   const [activeTab, setActiveTab] = useState<
-    "scanner" | "gdpr" | "generator" | "leads" | "outreach" | "inbox"
+    "scanner" | "gdpr" | "anonymizer" | "accessibility" | "generator" | "leads" | "outreach" | "inbox"
   >("scanner");
 
   // TAB 1: Scanner & AI Diagnostika State
@@ -899,6 +901,28 @@ export default function FestivoStudioPage() {
             }`}
           >
             📥 6. Smart AI Inbox &amp; Odpovede (Zoho)
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab("anonymizer")}
+            className={`px-5 py-2.5 rounded-xl text-xs font-extrabold transition ${
+              activeTab === "anonymizer"
+                ? "bg-cyan-500 text-slate-950 shadow-md"
+                : "bg-slate-800/80 text-slate-300 hover:bg-slate-800"
+            }`}
+          >
+            🖤 7. Anonymizátor (Obce)
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab("accessibility")}
+            className={`px-5 py-2.5 rounded-xl text-xs font-extrabold transition ${
+              activeTab === "accessibility"
+                ? "bg-violet-500 text-white shadow-md"
+                : "bg-slate-800/80 text-slate-300 hover:bg-slate-800"
+            }`}
+          >
+            ♿ 8. Webová prístupnosť (MIRRI)
           </button>
         </div>
       </div>
@@ -1727,6 +1751,29 @@ export default function FestivoStudioPage() {
                         </div>
                       ))
                     )}
+                  </div>
+
+                  <div className="p-3.5 rounded-xl bg-teal-500/10 border border-teal-500/30 text-xs space-y-1 print:bg-slate-50 print:border-slate-300 print:text-slate-900">
+                    <div className="font-bold text-teal-300 print:text-teal-900">
+                      💡 Odporúčanie na prevenciu ďalších GDPR únikov pri zverejňovaní dokumentov:
+                    </div>
+                    <p className="text-slate-200 print:text-slate-800 leading-relaxed">
+                      Pre rýchlu a nenávratnú anonymizáciu nových zmlúv, uznesení a zápisníc pred
+                      zverejnením (bez rizika skopírovateľného textu pod čiernym obdĺžnikom a so
+                      zakrytím podpisov na skenoch) môže obec využívať nástroj{" "}
+                      <strong>FESTIVO GDPR Anonymizátor</strong> (
+                      <a
+                        href="https://festivo.sk/anonymizator"
+                        target="_blank"
+                        rel="noreferrer"
+                        className="text-teal-300 print:text-blue-800 underline font-semibold"
+                      >
+                        https://festivo.sk/anonymizator
+                      </a>
+                      ) – <strong>60 € / technický rok</strong> za 100 dokumentov (+12 € za každých
+                      ďalších 20 dokumentov, 100 % spracovanie v prehliadači v režime Zero-PII bez
+                      ukladania súborov na server).
+                    </p>
                   </div>
 
                   <div className="pt-4 border-t border-slate-700/50 text-[11px] opacity-75">
@@ -2856,6 +2903,24 @@ export default function FestivoStudioPage() {
 
         {/* TAB 6: SMART AI INBOX (ZOHO IMAP + AI AUTO-REPLIES) */}
         {activeTab === "inbox" && <StudioInboxPanel />}
+
+        {/* TAB 7: GDPR ANONYMIZÁTOR – ÚČTY OBCÍ A KREDITY */}
+        {activeTab === "anonymizer" && <StudioAnonymizerPanel />}
+
+        {/* TAB 8: AUDIT WEBOVEJ PRÍSTUPNOSTI (MIRRI č. 78/2020 Z. z. & WCAG 2.1 AA) */}
+        {activeTab === "accessibility" && (
+          <StudioAccessibilityPanel
+            onOpenInGenerator={(muniName, url) => {
+              setGenParams((prev) => ({
+                ...prev,
+                municipalityName: muniName || prev.municipalityName,
+                websiteUrl: url || prev.websiteUrl,
+                docType: "vyhlasenie-pristupnost",
+              }));
+              setActiveTab("generator");
+            }}
+          />
+        )}
       </main>
 
       <StudioSecurityModal

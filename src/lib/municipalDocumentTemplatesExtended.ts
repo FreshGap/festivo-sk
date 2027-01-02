@@ -975,5 +975,110 @@ export function generateExtendedMunicipalDocument(
     };
   }
 
+  // =========================================================================
+  // 23. VYHLÁSENIE O PRÍSTUPNOSTI WEBOVÉHO SÍDLA (VYHLÁŠKA MIRRI č. 78/2020 Z. z.)
+  // =========================================================================
+  if (p.docType === "vyhlasenie-pristupnost") {
+    return {
+      docType: p.docType,
+      category: "smernica",
+      fileNameBase: slugifySk(`${p.municipalityName}-Vyhlasenie-o-pristupnosti-MIRRI`),
+      headerOrgTitle,
+      headerSubTitle,
+      lawComplianceBadge:
+        "Súlad: Zákon č. 95/2019 Z. z. o ITVS • Vyhláška MIRRI SR č. 78/2020 Z. z. (v znení vyhl. č. 546/2021 Z. z.) • EN 301 549 / WCAG 2.1 AA • Smernica (EÚ) 2016/2102",
+      regulationKindLabel: "POVINNÝ DOKUMENT WEBOVÉHO SÍDLA",
+      mainTitle: `VYHLÁSENIE O PRÍSTUPNOSTI WEBOVÉHO SÍDLA ${p.municipalityGenitive.toUpperCase()}`,
+      preamble: `${p.municipalityName} (IČO: ${p.ico}, sídlo: ${p.seatAddress}) sa zaväzuje sprístupniť svoje webové sídlo ${p.websiteUrl} v súlade so zákonom č. 95/2019 Z. z. o informačných technológiách verejnej správy a o zmene a doplnení niektorých zákonov v znení neskorších predpisov a vykonávacou vyhláškou MIRRI SR č. 78/2020 Z. z. o štandardoch pre informačné technológie verejnej správy (v znení vyhlášky č. 546/2021 Z. z.). Toto vyhlásenie o prístupnosti sa vzťahuje na webové sídlo ${p.websiteUrl}.`,
+      sections: [
+        {
+          heading: "Článok 1 – Stav súladu",
+          paragraphs: [
+            `Webové sídlo ${p.websiteUrl} je v ČIASTOČNOM SÚLADE so zákonom č. 95/2019 Z. z. o informačných technológiách verejnej správy a s príslušnými technickými požiadavkami podľa európskej normy EN 301 549 (WCAG 2.1 úroveň AA) z dôvodu prvkov neprístupného obsahu uvedených v článku 2 tohto vyhlásenia.`,
+          ],
+        },
+        {
+          heading: "Článok 2 – Neprístupný obsah a odôvodnenie",
+          paragraphs: [
+            "Nižšie uvedený obsah nie je prístupný z týchto dôvodov:",
+          ],
+          bullets: [
+            "a) Nesúlad s pravidlami prístupnosti (vyhláška č. 78/2020 Z. z.): Niektoré staršie vložené obrázky nemusia obsahovať úplný alternatívny text (alt), prípadne niektoré staršie dokumenty vytvorené vo formáte PDF nie sú plne štruktúrované značkami (PDF/UA) alebo neobsahujú strojovo čitateľnú textovú vrstvu (skenované prílohy).",
+            "b) Neprimeraná záťaž (§ 14 ods. 3 zákona č. 95/2019 Z. z.): Rozsiahly archív starších dokumentov (zápisnice, uznesenia, zmluvy, územnoplánovacie mapy a skeny dokumentov tretích strán zverejnených pred zavedením štandardov prístupnosti) nie je dodatočne ručne prerábaný do plne štruktúrovanej podoby z dôvodu neprimeranej administratívnej, časovej a finančnej záťaže pre samosprávu. Na požiadanie občana poskytne úrad príslušný dokument v prístupnej alternatívnej podobe.",
+            "c) Obsah, ktorý nepatrí do rozsahu pôsobnosti predpisov: Archívne súbory zverejnené pred 23. septembrom 2018 (ak sa nepoužívajú v aktívnych administratívnych procesoch), živé video/audio prenosy zo zasadnutí zastupiteľstva a mapové podklady, pri ktorých sú kľúčové údaje sprístupnené v textovej forme.",
+          ],
+        },
+        {
+          heading: "Článok 3 – Vypracovanie tohto vyhlásenia o prístupnosti",
+          paragraphs: [
+            `Toto vyhlásenie o prístupnosti bolo vypracované dňa ${p.approvalDate}.`,
+            `Vyhlásenie bolo vypracované na základe samohodnotenia vykonaného ${p.municipalityName} s podporou automatizovaného auditu prístupnosti podľa vyhlášky MIRRI SR č. 78/2020 Z. z. (WCAG 2.1 AA).`,
+            `Vyhlásenie bolo naposledy skontrolované a aktualizované dňa ${p.approvalDate}. Povinná pravidelná kontrola vyhlásenia sa vykonáva najmenej raz ročne.`,
+          ],
+        },
+        {
+          heading: "Článok 4 – Spätná väzba a kontaktné informácie",
+          paragraphs: [
+            `V prípade akýchkoľvek problémov s prístupnosťou webového sídla ${p.websiteUrl}, oznámenia nesúladu alebo žiadosti o poskytnutie informácie/dokumentu v prístupnej forme môžete kontaktovať ${t.officeName} ${p.municipalityGenitive}:`,
+          ],
+          bullets: [
+            `Zodpovedná osoba za správu obsahu webu: ${t.officeName} – ${p.municipalityName}`,
+            `Adresa: ${p.seatAddress}`,
+            `E-mail pre podnety a spätnú väzbu: ${p.officialEmail}`,
+            `Štatutárny zástupca: ${p.mayorName}, ${t.mayorTitle}`,
+          ],
+        },
+        {
+          heading: "Článok 5 – Vynucovacie konanie",
+          paragraphs: [
+            "V prípade neuspokojivých odpovedí na podnety alebo žiadosti zaslané v rámci spätnej väzby podľa článku 4 sa môžete obrátiť na subjekt poverený presadzovaním práva (vynucovací orgán):",
+          ],
+          bullets: [
+            "Názov: Ministerstvo investícií, regionálneho rozvoja a informatizácie SR (MIRRI SR)",
+            "Adresa: Pribinova 25, 811 09 Bratislava",
+            "E-mail: audit@mirri.gov.sk",
+            "Webová stránka: https://mirri.gov.sk",
+          ],
+        },
+      ],
+      closingClauseLines: [
+        `Zverejnenie: Povinne umiestniť v pätičke všetkých podstránok webu ${p.websiteUrl} (sekcia „Vyhlásenie o prístupnosti“).`,
+        `Vyhotovené dňa ${p.approvalDate} • Platnosť od: ${p.effectiveDate}`,
+      ],
+      signatureBlock: {
+        placeAndDate: `${p.issuePlace}, dňa ${p.approvalDate}`,
+        signerName: p.mayorName,
+        signerRole: `${t.mayorTitle} ${p.municipalityGenitive}`,
+      },
+      appendices: [
+        {
+          label: "PRÍLOHA Č. 1 – INTERNÝ METODICKÝ POKYN PRE ÚRAD",
+          title: "PRAVIDLÁ TVORBY A ZVEREJŇOVANIA PRÍSTUPNÝCH DOKUMENTOV (WORD A PDF)",
+          sections: [
+            {
+              heading: "1. Ako správne vytvárať nové dokumenty na zverejnenie",
+              paragraphs: [
+                `Tento stručný návod je určený všetkým zamestnancom ${t.officeGen} ${p.municipalityGenitive}, ktorí pripravujú VZN, oznamy, uznesenia alebo zmluvy na zverejnenie na webe ${p.websiteUrl}.`,
+              ],
+              bullets: [
+                "Vždy exportujte PDF priamo z Wordu („Uložiť ako → PDF → Možnosti → Značky štruktúry dokumentu pre zjednodušenie ovládania“) – netlačte dokument len preto, aby ste ho znova naskenovali ako nečitateľný obrázok.",
+                "V programe Word používajte zabudované štýly nadpisov (Nadpis 1, Nadpis 2, Normálny text), nie iba ručné zväčšenie a stučnenie písma.",
+                "Pri obrázkoch a fotkách na webe alebo v dokumente vždy vyplňte krátky alternatívny text (popis, čo je na obrázku).",
+                "V tabuľkách nepoužívajte prázdne bunky na zarovnávanie textu a vždy označte hlavičkový riadok tabuľky.",
+                "Ak je nutné zverejniť podpísanú papierovú zmluvu, pred nahraním na web ju spracujte cez anonymizáciu (odstránenie rodného čísla, OP, súkromného IBAN-u a podpisu občana) a pri oznamoch vždy pripojte aj krátky textový súhrn priamo na stránke.",
+              ],
+            },
+            {
+              heading: "2. Lehoty na vybavenie podnetu občana",
+              paragraphs: [
+                `Ak občan nahlási prostredníctvom spätnej väzby (${p.officialEmail}) neprístupný obsah alebo požiada o dokument v prístupnej podobe, úrad zabezpečí vybavenie požiadavky v primeranej lehote bezodkladne, spravidla do 15 pracovných dní (v odôvodnených prípadoch v lehote podľa zákona o slobodnom prístupe k informáciám).`,
+              ],
+            },
+          ],
+        },
+      ],
+    };
+  }
+
   return null;
 }

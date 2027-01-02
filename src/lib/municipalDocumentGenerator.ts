@@ -22,7 +22,8 @@ export type MunicipalDocType =
   | "vzn-trhovy-poriadok"
   | "vzn-cistota-prevadzka"
   | "vzn-byty"
-  | "vzn-pohrebisko";
+  | "vzn-pohrebisko"
+  | "vyhlasenie-pristupnost";
 
 export type MunicipalityKind = "obec" | "mesto";
 
@@ -164,6 +165,12 @@ export const DOCUMENT_CATALOG: {
     category: "vzn",
     label: "4. VZN – Požiarny poriadok obce (ochrana pred požiarmi)",
     shortLaw: "§ 15 ods. 1 písm. d) zákona č. 314/2001 Z. z. & § 36 vyhlášky č. 121/2002 Z. z.",
+  },
+  {
+    id: "vyhlasenie-pristupnost",
+    category: "smernica",
+    label: "23. Vyhlásenie o prístupnosti webového sídla obce (MIRRI) + Metodika pre úrad",
+    shortLaw: "§ 14 a Príloha č. 1 vyhlášky MIRRI SR č. 78/2020 Z. z. & zákon č. 95/2019 Z. z. o ITVS (WCAG 2.1 AA)",
   },
   // ZÁKLADNÉ VZN OBCE
   {

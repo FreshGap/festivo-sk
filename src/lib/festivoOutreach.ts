@@ -316,6 +316,8 @@ V projekte FESTIVO.SK (https://festivo.sk) dnes spájame túto prax z úradu s A
 • Hĺbková GDPR AI Diagnostika webu a zverejnených PDF dokumentov {{web}} za 50 € ({ak sa na webe nenájde žiadny incident, neplatíte nič – 0 €|s férovou garanciou: bez nálezu neplatíte nič}).
 • Kompletná AI Diagnostika povinných VZN a interných smerníc obce za 50 € (konečná cena – nie sme platcom DPH).
 • Vypracovanie alebo aktualizácia jednotlivých VZN a účtovných/interných smerníc presne na mieru {{obec}} od 99 € / 129 € / 179 € (Smernica o VO do 50 000 € a Registratúrny poriadok za 249 €, vrátane dôvodovej správy, návrhu uznesenia OZ a krycích listov finančnej kontroly).
+• GDPR Anonymizátor zmlúv a zápisníc na 1 klik (https://festivo.sk/anonymizator) – nenávratné začiernenie osobných údajov a podpisov v PDF a DOCX priamo v prehliadači (Zero-PII) za 60 € / technický rok (100 dokumentov).
+• Audit webovej prístupnosti a PDF + Vyhlásenie o prístupnosti webu obce na kľúč podľa vyhlášky MIRRI SR č. 78/2020 Z. z. (WCAG 2.1 AA) vrátane metodiky pre úrad za 79 €.
 
 {Ak máte záujem o nezáväznú ukážku alebo preverenie Vášho webu, stačí odpovedať na tento e-mail|V prípade záujmu stačí krátko odpísať na túto správu} alebo si naklikať presný rozpočet na https://festivo.sk.
 

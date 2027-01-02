@@ -115,6 +115,8 @@ Ako Vám vieme pomôcť:
 1. Aktualizácia Smernice o verejnom obstarávaní na nový limit 50 000 € bez DPH (§ 1 ods. 14 ZVO od 1. 8. 2024) vrátane vzoru základnej finančnej kontroly (§ 7 zákona č. 357/2015 Z. z.) – konečná cena 249 €.
 2. VZN, smernice, poriadky a strategické plány na mieru (od 99 € / 129 € / 179 € / 249 €, Povodňový plán 399 €, KPSS 499 €, PHSR / PRO 799 €).
 3. Kompletná AI Diagnostika povinných VZN, smerníc a strategických plánov obce (50 €) a hĺbková GDPR AI Diagnostika dokumentov na webe (50 € – ak sa nenájde žiadny incident, neplatíte nič).
+4. GDPR Anonymizátor zmlúv a zápisníc na 1 klik (https://festivo.sk/anonymizator) – bezpečné a nenávratné začiernenie osobných údajov a podpisov v PDF a DOCX pred zverejnením priamo v prehliadači (režim Zero-PII bez ukladania dokumentov na server) za 60 € / technický rok (100 dokumentov, každých ďalších 20 dok. za 12 €).
+5. Audit webovej prístupnosti a PDF + Vyhlásenie o prístupnosti webu obce na kľúč (podľa vyhlášky MIRRI SR č. 78/2020 Z. z. a WCAG 2.1 AA vrátane zadania pre správcu webu a metodiky pre úrad) – konečná cena 79 €.
 
 S úctou a prianím pekného dňa,
 

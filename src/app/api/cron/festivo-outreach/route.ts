@@ -7,6 +7,7 @@ import {
   saveOutreachState,
 } from "@/lib/festivoOutreach";
 import { syncZohoInboxIfConfiguredForCron } from "@/lib/festivoSmartInbox";
+import { checkAndNotifyExpiringAnonymizerAccounts } from "@/lib/anonymizerStore";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 60;
@@ -46,6 +47,13 @@ async function maybeRecordSkippedTick(summary: string) {
 async function handleCron(req: NextRequest) {
   if (!isAuthorizedCronRequest(req)) {
     return NextResponse.json({ ok: false, error: "Unauthorized" }, { status: 401 });
+  }
+
+  // Kontrola končiacich ročných predplatných GDPR Anonymizátora (max 1× za 12 hod., beží aj keď sú kampane pozastavené)
+  try {
+    await checkAndNotifyExpiringAnonymizerAccounts(false);
+  } catch {
+    // Tichý fallback – nesmie blokovať cron
   }
 
   let state = await loadOutreachState();

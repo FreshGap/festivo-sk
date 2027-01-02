@@ -388,9 +388,10 @@ export const MUNICIPAL_CHECKLIST: MunicipalChecklistItem[] = [
     id: "web-wcag-pristupnost",
     category: "web_povinnosti",
     title: "Prístupnosť webu pre slabozrakých a Vyhlásenie o prístupnosti (WCAG 2.1)",
-    lawReference: "Zákon č. 95/2019 Z. z. o ITVS a štandardy prístupnosti",
+    lawReference: "Zákon č. 95/2019 Z. z. o ITVS a vyhláška MIRRI SR č. 78/2020 Z. z.",
     mustPublishOnWeb: true,
-    publicationNote: "Povinné Vyhlásenie o prístupnosti a režim pre slabozrakých",
+    publicationNote: "Povinné Vyhlásenie o prístupnosti (MIRRI SR) a režim pre slabozrakých",
+    generatorDocType: "vyhlasenie-pristupnost",
     keywords: [
       "vyhlásenie o prístupnosti",
       "vyhlasenie o pristupnosti",
