@@ -53,7 +53,7 @@ export default function StudioAccessibilityPanel({ onOpenInGenerator }: Props) {
   };
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-6 text-slate-900">
       <div className="bg-white rounded-2xl border border-slate-200 p-6 shadow-sm space-y-4 no-print">
         <div>
           <h2 className="text-xl font-extrabold text-slate-900">
@@ -73,7 +73,7 @@ export default function StudioAccessibilityPanel({ onOpenInGenerator }: Props) {
               value={municipalityName}
               onChange={(e) => setMunicipalityName(e.target.value)}
               placeholder="napr. Obec Trstín"
-              className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm focus:outline-none focus:ring-2 focus:ring-teal-500"
+              className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 bg-white text-slate-900 placeholder:text-slate-400 text-sm focus:outline-none focus:ring-2 focus:ring-teal-500"
             />
           </div>
           <div className="md:col-span-5">
@@ -84,7 +84,7 @@ export default function StudioAccessibilityPanel({ onOpenInGenerator }: Props) {
               value={websiteUrl}
               onChange={(e) => setWebsiteUrl(e.target.value)}
               placeholder="https://www.obec.sk"
-              className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm focus:outline-none focus:ring-2 focus:ring-teal-500"
+              className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 bg-white text-slate-900 placeholder:text-slate-400 text-sm focus:outline-none focus:ring-2 focus:ring-teal-500"
             />
           </div>
           <div className="md:col-span-3">

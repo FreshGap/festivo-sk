@@ -481,10 +481,12 @@ export async function getAccountQuotaSummary(accountId: string): Promise<{
 export async function listAccountsWithUsage(): Promise<{
   items: AccountWithUsage[];
   backend: "postgres" | "storage";
+  backendReason?: string;
 }> {
   let accounts: AnonymizerAccount[] = [];
   let allUsage: AnonymizerUsageRecord[] = [];
   let backend: "postgres" | "storage" = "storage";
+  let backendReason: string | undefined;
 
   if (hasRealSupabaseConfig()) {
     try {
@@ -505,20 +507,24 @@ export async function listAccountsWithUsage(): Promise<{
         accounts = (accRes.data || []).map((a) => normalizeAccount(a as Record<string, unknown>));
         allUsage = (usageRes.data || []).map((u) => normalizeUsage(u as Record<string, unknown>));
         backend = "postgres";
-      } else if (
-        (accRes.error && !shouldFallbackFromPostgresError(accRes.error)) ||
-        (usageRes.error && !shouldFallbackFromPostgresError(usageRes.error))
-      ) {
-        console.error(
-          "[AnonymizerStore] listAccountsWithUsage error:",
-          accRes.error || usageRes.error
-        );
+      } else {
+        const err = accRes.error || usageRes.error;
+        const code = err && typeof err === "object" && "code" in err ? String(err.code || "") : "";
+        const msg = err && typeof err === "object" && "message" in err ? String(err.message || "") : String(err);
+        backendReason = `Postgres: ${code ? `${code} – ` : ""}${msg}`;
+        if (err && !shouldFallbackFromPostgresError(err)) {
+          console.error("[AnonymizerStore] listAccountsWithUsage error:", err);
+        }
       }
     } catch (err) {
+      backendReason = `Postgres výnimka: ${err instanceof Error ? err.message : String(err)}`;
       if (!shouldFallbackFromPostgresError(err)) {
         console.error("[AnonymizerStore] listAccountsWithUsage exception:", err);
       }
     }
+  } else {
+    backendReason =
+      "Chýba SUPABASE_URL (alebo NEXT_PUBLIC_SUPABASE_URL) alebo SUPABASE_SERVICE_ROLE_KEY v prostredí servera.";
   }
 
   if (backend === "storage") {
@@ -548,7 +554,7 @@ export async function listAccountsWithUsage(): Promise<{
     };
   });
 
-  return { items, backend };
+  return { items, backend, backendReason };
 }
 
 export async function createMunicipalityAccount(input: {

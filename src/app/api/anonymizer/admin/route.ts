@@ -18,7 +18,7 @@ export async function GET(req: NextRequest) {
   if (unauthorized) return unauthorized;
 
   try {
-    const { items, backend } = await listAccountsWithUsage();
+    const { items, backend, backendReason } = await listAccountsWithUsage();
 
     const activeAccountsCount = items.filter((i) => i.account.is_active).length;
     const expiringSoonCount = items.filter(
@@ -47,6 +47,7 @@ export async function GET(req: NextRequest) {
     return NextResponse.json({
       ok: true,
       backend,
+      backendReason,
       summary: {
         totalAccountsCount: items.length,
         activeAccountsCount,

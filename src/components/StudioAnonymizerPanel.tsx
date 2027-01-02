@@ -11,6 +11,7 @@ import type { AccountWithUsage } from "@/lib/anonymizerStore";
 interface AdminResponse {
   ok: boolean;
   backend: "postgres" | "storage";
+  backendReason?: string;
   summary: {
     totalAccountsCount: number;
     activeAccountsCount: number;
@@ -216,7 +217,7 @@ export default function StudioAnonymizerPanel() {
     [];
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-6 text-slate-900">
       <div className="bg-white rounded-2xl border border-slate-200 p-6 shadow-sm flex flex-wrap items-center justify-between gap-4">
         <div>
           <div className="flex items-center gap-2 flex-wrap">
@@ -251,6 +252,13 @@ export default function StudioAnonymizerPanel() {
 
         <div className="flex items-center gap-2 flex-wrap">
           <button
+            disabled={loading}
+            onClick={() => void loadData()}
+            className="px-3.5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 font-bold text-xs transition cursor-pointer disabled:opacity-50"
+          >
+            🔄 Obnoviť
+          </button>
+          <button
             disabled={checkingExpiry}
             onClick={() => void handleCheckExpiringNow()}
             className="px-3.5 py-2 rounded-xl bg-amber-100 hover:bg-amber-200 text-amber-900 font-bold text-xs transition cursor-pointer disabled:opacity-50"
@@ -265,6 +273,20 @@ export default function StudioAnonymizerPanel() {
           </button>
         </div>
       </div>
+
+      {/* Diagnostika fallback režimu, ak nie je pripojený Supabase Postgres */}
+      {data && data.backend !== "postgres" && (
+        <div className="p-4 rounded-2xl bg-amber-50 border border-amber-300 text-amber-950 text-xs space-y-1">
+          <div className="font-extrabold">
+            ℹ Beží v režime Fallback JSON Storage (namiesto Supabase Postgres)
+          </div>
+          {data.backendReason && (
+            <div className="font-mono break-all text-[11px] bg-white/80 border border-amber-200 rounded-lg px-2.5 py-1.5">
+              Dôvod: {data.backendReason}
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Alert pri končiacich predplatných */}
       {expiringItems.length > 0 && (
@@ -364,7 +386,7 @@ export default function StudioAnonymizerPanel() {
                 value={newName}
                 onChange={(e) => setNewName(e.target.value)}
                 placeholder="Obec Horná Dolná"
-                className="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm"
+                className="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white text-slate-900 placeholder:text-slate-400 text-sm focus:outline-none focus:ring-2 focus:ring-teal-500"
               />
             </div>
             <div>
@@ -374,7 +396,7 @@ export default function StudioAnonymizerPanel() {
                 value={newIco}
                 onChange={(e) => setNewIco(e.target.value)}
                 placeholder="00304812"
-                className="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm"
+                className="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white text-slate-900 placeholder:text-slate-400 text-sm focus:outline-none focus:ring-2 focus:ring-teal-500"
               />
             </div>
             <div>
@@ -385,7 +407,7 @@ export default function StudioAnonymizerPanel() {
                 value={newEmail}
                 onChange={(e) => setNewEmail(e.target.value)}
                 placeholder="urad@obec.sk"
-                className="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm"
+                className="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white text-slate-900 placeholder:text-slate-400 text-sm focus:outline-none focus:ring-2 focus:ring-teal-500"
               />
             </div>
           </div>
@@ -400,7 +422,7 @@ export default function StudioAnonymizerPanel() {
                 min={0}
                 value={newAnnualLimit}
                 onChange={(e) => setNewAnnualLimit(Number(e.target.value))}
-                className="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm"
+                className="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white text-slate-900 placeholder:text-slate-400 text-sm focus:outline-none focus:ring-2 focus:ring-teal-500"
               />
             </div>
             <div>
@@ -413,7 +435,7 @@ export default function StudioAnonymizerPanel() {
                 step="1"
                 value={newAnnualPrice}
                 onChange={(e) => setNewAnnualPrice(Number(e.target.value))}
-                className="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm"
+                className="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white text-slate-900 placeholder:text-slate-400 text-sm focus:outline-none focus:ring-2 focus:ring-teal-500"
               />
             </div>
             <div>
@@ -425,7 +447,7 @@ export default function StudioAnonymizerPanel() {
                 min={1}
                 value={newPackDocs}
                 onChange={(e) => setNewPackDocs(Number(e.target.value))}
-                className="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm"
+                className="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white text-slate-900 placeholder:text-slate-400 text-sm focus:outline-none focus:ring-2 focus:ring-teal-500"
               />
             </div>
             <div>
@@ -438,7 +460,7 @@ export default function StudioAnonymizerPanel() {
                 step="0.5"
                 value={newPackPrice}
                 onChange={(e) => setNewPackPrice(Number(e.target.value))}
-                className="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm"
+                className="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white text-slate-900 placeholder:text-slate-400 text-sm focus:outline-none focus:ring-2 focus:ring-teal-500"
               />
             </div>
           </div>
@@ -659,7 +681,7 @@ export default function StudioAnonymizerPanel() {
                             onChange={(e) =>
                               setEditDraft({ ...editDraft, annualLimit: Number(e.target.value) })
                             }
-                            className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 text-sm"
+                            className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white text-slate-900 placeholder:text-slate-400 text-sm focus:outline-none focus:ring-2 focus:ring-teal-500"
                           />
                         </div>
                         <div>
@@ -677,7 +699,7 @@ export default function StudioAnonymizerPanel() {
                                 annualPriceEur: Number(e.target.value),
                               })
                             }
-                            className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 text-sm"
+                            className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white text-slate-900 placeholder:text-slate-400 text-sm focus:outline-none focus:ring-2 focus:ring-teal-500"
                           />
                         </div>
                         <div>
@@ -691,7 +713,7 @@ export default function StudioAnonymizerPanel() {
                             onChange={(e) =>
                               setEditDraft({ ...editDraft, extraPackDocs: Number(e.target.value) })
                             }
-                            className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 text-sm"
+                            className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white text-slate-900 placeholder:text-slate-400 text-sm focus:outline-none focus:ring-2 focus:ring-teal-500"
                           />
                         </div>
                         <div>
@@ -709,7 +731,7 @@ export default function StudioAnonymizerPanel() {
                                 extraPackPriceEur: Number(e.target.value),
                               })
                             }
-                            className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 text-sm"
+                            className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white text-slate-900 placeholder:text-slate-400 text-sm focus:outline-none focus:ring-2 focus:ring-teal-500"
                           />
                         </div>
                         <div>
@@ -726,7 +748,7 @@ export default function StudioAnonymizerPanel() {
                                 purchasedExtraCredits: Number(e.target.value),
                               })
                             }
-                            className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 text-sm"
+                            className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white text-slate-900 placeholder:text-slate-400 text-sm focus:outline-none focus:ring-2 focus:ring-teal-500"
                           />
                         </div>
                         <div className="flex items-end">
